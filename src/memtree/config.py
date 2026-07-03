@@ -1,0 +1,34 @@
+"""memTREE configuration — env-driven, local-first defaults."""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+
+def home_dir() -> Path:
+    """Root holding one <project>.db per project. Default ~/.memtree."""
+    return Path(os.environ.get("MEMTREE_HOME", Path.home() / ".memtree")).expanduser()
+
+
+@dataclass(frozen=True)
+class Profile:
+    name: str  # "accuracy-max" | "lean"
+    embedder: str  # "bge-m3" | "bge-small" | "nomic" | "stub"
+    rerank: bool
+    grounding_threshold: float  # min fused score to answer; below => refuse
+
+
+def get_profile() -> Profile:
+    name = os.environ.get("MEMTREE_PROFILE", "accuracy-max").lower()
+    embed = os.environ.get("MEMTREE_EMBED")
+    # grounding_threshold is on the convex fused score and is embedder-specific.
+    # accuracy-max/bge-m3: calibrated on-device — relevant hits cluster >=0.33,
+    # unrelated queries <=0.27, so 0.30 refuses noise while keeping real matches.
+    # Override per project with `search(..., threshold=...)` or MEMTREE_THRESHOLD.
+    thr_env = os.environ.get("MEMTREE_THRESHOLD")
+    thr = float(thr_env) if thr_env else None
+    if name == "lean":
+        return Profile("lean", embed or "bge-small", rerank=False, grounding_threshold=thr or 0.12)
+    return Profile("accuracy-max", embed or "bge-m3", rerank=True, grounding_threshold=thr or 0.30)

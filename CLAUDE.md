@@ -1,0 +1,43 @@
+# memTREE
+
+Local-first, **per-project-isolated**, **cross-LLM** long-term memory. One SQLite file per
+project = physical isolation. DB runs in **WAL mode** (concurrent CLI + MCP host) — run
+`memtree checkpoint --project X` before copying the `.db` file, or recent writes can live only
+in `<project>.db-wal` and get missed. Retrieval works with **zero LLM**; an optional small local
+model reconciles facts. Loaded every session — keep this file < 200 lines.
+
+## What we're building
+A thin, owned memory core (not a fork of mem0/mempalace — we borrow their best parts).
+Surfaces as an **MCP server + CLI** so any harness (Claude Code, Cursor, Codex, Antigravity)
+and any LLM can use it.
+
+## Tech stack (decided — see memory/decisions.md)
+- **Python 3.12 + `uv`** (std-lib-first; **zero runtime deps** in the core — heavy backends are opt-in extras)
+- **Store:** SQLite + **FTS5** — one `<project>.db` per project. `sqlite-vec` is optional; absent ⇒ **pure-Python exact cosine** over float32 BLOBs (correct, just slower).
+- **Embeddings:** profile-driven. **accuracy-max** (default) = `bge-m3` via FlagEmbedding; **lean** = `bge-small` via fastembed or `nomic` via Ollama. Any missing backend **falls back to the offline stub with a warning** (set `MEMTREE_STRICT_EMBED=1` to hard-fail instead).
+- **Reranker:** `bge-reranker-v2-m3` cross-encoder (accuracy-max ON, lean OFF); offline stub fallback.
+- **LLM (optional):** SDK-free gateway → any provider (Claude/Gemini/GLM/Qwen/DeepSeek/Kimi/Ollama); `MEMTREE_LLM` unset ⇒ retrieval-only.
+- **Prompt format:** **TOON** for ≥2 uniform retrieved rows (else minified JSON).
+- **Retrieval:** over-fetch (vector + FTS5 BM25) → hybrid fuse → temporal-KG boost (GraphRAG-lite) → cross-encoder rerank → grounding-threshold **refusal** → verbatim + citations → TOON. **Never calls an LLM.**
+
+## Hard rules (non-negotiable) — full enforced list: [rules/RULES.md](rules/RULES.md) (25 invariants)
+1. **Local-first.** No cloud egress by default. **No telemetry, ever.** External endpoints only when explicitly configured; warn before sending memory off-machine.
+2. **Per-project isolation is physical** — one DB file / one Docker volume per project. Never a shared collection with tags.
+3. **Supersede, don't overwrite.** Facts carry `valid_from`/`invalid_at`; a contradiction invalidates the old and adds the new — keep both.
+4. **Retrieval must work with zero LLM.** The LLM is optional (reconciliation/rerank only).
+5. **Never write secrets/PII to memory** — redact before persist (see hooks/block-sensitive-writes.sh).
+6. **Embedding dim is lock-in** — store `model` + `dim` in metadata; detect on change.
+
+## Conventions
+- All Python via **`uv run` / `uv sync`**; format+lint with **ruff**; type-check with **mypy**; test with **pytest** (offline — no network in tests).
+- **Conventional commits**, atomic. Branch off main for features.
+- Keep deps minimal; prefer stdlib. New heavy dep → justify in memory/decisions.md.
+
+## Project map
+`rules/` on-demand rule modules · `commands/` slash commands · `skills/` auto-triggered how-tos ·
+`agents/` isolated-context subagents · `hooks/` deterministic enforcement · `memory/` cross-session context ·
+`workflows/` multi-step blueprints. Full design: `runs/best-memory-plan.md` (in the Skill Forge repo).
+
+## Safety boundaries
+On-prem/local by design. Do not add a cloud vector store, cloud LLM default, or any telemetry.
+Do not commit per-project `.db` files or `.env`.

@@ -1,0 +1,61 @@
+# memTREE — Invariants (authoritative)
+
+The 25 non-negotiable rules for memTREE. Each is mechanically enforced by a test, a
+hook, a type check, or a CI gate — an invariant with no enforcement is a wish, not a
+rule. `CLAUDE.md` carries the short summary; **this file is the source of truth**.
+
+Legend for **Enforced by**: `T:` pytest · `H:` hook · `mypy` · `CI:` pipeline gate · `code` = structural (import/DDL/signature).
+
+## A. Isolation & scoping
+| # | Invariant | Enforced by |
+|---|-----------|-------------|
+| I1 | Every public op takes an **explicit `project`**; no implicit/default project. | `code` API signatures · CLI `required=True` · `T:test_api_requires_project` |
+| I2 | Isolation is **physical**: one `<project>.db` file (one Docker volume) per project. Never a shared collection with tag-filters. | `code` `project.py` path derivation · `T:test_isolation` |
+| I3 | Project names are validated (`^[a-z0-9][a-z0-9._-]{0,63}$`); `/` and `..` rejected **before** any file access. | `code` `validate_project` · `T:test_project_name` |
+| I4 | A query on project A returns **0 rows** written under project B. | `code` per-project conn · `T:test_isolation` |
+
+## B. Privacy & egress
+| # | Invariant | Enforced by |
+|---|-----------|-------------|
+| P1 | **Local-first**: no outbound network by default. External endpoints only when explicitly configured. | `code` `_endpoint_is_local` · `H:no-cloud-egress.sh` · `T:test_socket_egress` |
+| P2 | **No telemetry, ever** — no analytics, phone-home, or usage beacons. | `CI:` import-grep · no telemetry deps |
+| P3 | Dependencies are **permissive-license only** (MIT/BSD/Apache-2.0/PSF/ISC). | `CI:` `pip-licenses` allowlist |
+| P4 | Warn **before** any memory leaves the machine (configured external LLM/embedder). | `code` `LLMProvider.is_external` + gateway warning |
+| P5 | **Never persist secrets/PII**; redact before write. | `H:block-sensitive-writes.sh` + runtime redactor in `add()` |
+
+## C. Temporal integrity
+| # | Invariant | Enforced by |
+|---|-----------|-------------|
+| T1 | **Supersede, don't overwrite**: a contradiction invalidates the old fact and adds the new — keep both. | `code` `kg.set_fact` · `T:test_kg` supersede |
+| T2 | **No hard DELETE** in write paths — only set `invalid_at`. | `code` no `DELETE` in `store.py` · `T:test_no_delete` |
+| T3 | Every mutation — memories **and** KG edges — is **audited** in `history`. | `code` store+kg history writes · `T:test_kg_mutations_audited` |
+| T4 | **As-of queries** supported: retrieval can filter to facts valid at time *T*. | `code` `valid_from`/`invalid_at` filter · `T:test_kg` timeline |
+
+## D. Retrieval & anti-hallucination
+| # | Invariant | Enforced by |
+|---|-----------|-------------|
+| R1 | Retrieval **works with zero LLM**; the LLM is optional (reconcile/rerank only). | `code` `retrieve.py` imports no `llm` · `T:test_retrieve_no_llm` |
+| R2 | Retrieval **never generates** — it returns stored records **verbatim**. | `code` pipeline returns `Record`s, no synthesis |
+| R3 | **Grounding threshold → refusal**: nothing clears threshold ⇒ explicit `(no memory)` refusal, never a guess. | `code` `retrieve.search` · `T:test_retrieve` refusal |
+| R4 | Results carry **provenance** (id, source, valid_from) as citations. | `code` `serialize` fields · `T:test_rerank_serialize` |
+| R5 | Retrieval is **deterministic**: fixed embedding ⇒ stable ranking/order. | `code` stable sort keys · `T:test_retrieve` determinism |
+
+## E. Storage & schema
+| # | Invariant | Enforced by |
+|---|-----------|-------------|
+| S1 | **One `(model, dim)` per DB**; a mismatched embedder is rejected. | `code` `ensure_identity` · `T:test_store` dim mismatch |
+| S2 | **All SQL parameterized** — no string-interpolated values. | `T:test_sql_parameterized` + review |
+| S3 | Embeddings stored as **float32 BLOB** with explicit `dim`; decode is exact round-trip. | `code` `_encode/_decode` · `T:test_store` |
+| S4 | Schema is **versioned** (`meta.schema_version`); migrations are additive-only. | `code` `SCHEMA_VERSION` · `apply_schema` |
+
+## F. Process & provenance
+| # | Invariant | Enforced by |
+|---|-----------|-------------|
+| C1 | Borrowed code carries `# Adapted from <repo> <path> (<license>)`; `LICENSE` notes provenance. | review · `LICENSE` |
+| C2 | Tests are **offline** — no network in the suite (stub embedder/reranker + FTS5). | `code` `conftest` `MEMTREE_EMBED=stub` · `T:test_socket_egress` |
+| C3 | **Conventional, atomic commits**; `ruff` + `mypy` clean before commit. | `CI:` lint/type gate |
+
+---
+**How to change a rule:** edit this table **and** its enforcement in the same commit. A rule
+row without a green enforcement cell must not merge. New heavy dep → justify in
+`memory/decisions.md` (adds a `P3` allowlist entry).

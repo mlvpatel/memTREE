@@ -1,0 +1,150 @@
+"""MemTree — the public facade wiring store + embedder + KG + retrieval +
+consolidation + reranker + serialization. Every instance is one project (one DB)."""
+
+from __future__ import annotations
+
+import sys
+from typing import Optional
+
+from .consolidate import consolidate
+from .errors import MemTreeError
+from .factory import make_embedder, make_llm, make_reranker
+from .kg import KnowledgeGraph, kg_boost_fn
+from .redact import redact
+from .retrieve import RetrievalResult, search
+from .serialize import serialize
+from .store import TIERS, Record, Store
+
+
+class MemTree:
+    def __init__(self, project: str, *, embedder=None, llm=None, reranker=None):
+        self.project = project
+        self.store = Store(project)
+        self.embedder = embedder or make_embedder()
+        self.kg = KnowledgeGraph(self.store.con)
+        self._llm = llm if llm is not None else make_llm()
+        self._reranker = reranker if reranker is not None else make_reranker()
+
+    def add(
+        self,
+        text: str,
+        *,
+        tier: str = "episodic",
+        source: Optional[str] = None,
+        infer: bool = False,
+        at: Optional[float] = None,
+    ) -> list[str]:
+        if tier not in TIERS:
+            raise MemTreeError(f"invalid tier {tier!r}; expected one of {TIERS}")
+        text, secrets = redact(text)  # P5: scrub credentials before persist AND before any LLM
+        if secrets:
+            print(f"memTREE: redacted {len(secrets)} secret(s) before storing", file=sys.stderr)
+        llm_cb = None
+        if infer and self._llm is not None:
+            from .llm import as_callable
+
+            llm_cb = as_callable(self._llm)
+        return consolidate(
+            self.store,
+            self.embedder,
+            self.kg,
+            text,
+            tier=tier,
+            infer=infer,
+            llm=llm_cb,
+            source=source,
+            at=at,
+        )
+
+    def search(
+        self,
+        query: str,
+        *,
+        k: int = 8,
+        tier: Optional[str] = None,
+        at: Optional[float] = None,
+        threshold: Optional[float] = None,
+    ) -> RetrievalResult:
+        return search(
+            self.store,
+            self.embedder,
+            query,
+            k=k,
+            tier=tier,
+            at=at,
+            threshold=threshold,
+            reranker=self._reranker,
+            kg_boost=kg_boost_fn(self.kg),
+        )
+
+    def get(self, mid: str) -> Optional[Record]:
+        return self.store.get(mid)
+
+    def forget(self, mid: str) -> bool:
+        return self.store.invalidate(mid)
+
+    def reconcile(
+        self, observation: str, *, source: Optional[str] = None, at: Optional[float] = None
+    ) -> list[str]:
+        return self.add(observation, tier="semantic", source=source, infer=True, at=at)
+
+    # ---- temporal knowledge graph (deterministic, no LLM required) ----
+    def set_fact(
+        self,
+        subject: str,
+        predicate: str,
+        obj: str,
+        *,
+        at: Optional[float] = None,
+        source: Optional[str] = None,
+    ) -> None:
+        """Assert subject-predicate-object, superseding any prior value (keep both)."""
+        self.kg.set_fact(subject, predicate, obj, at=at, source_id=source)
+
+    def recall_facts(
+        self,
+        *,
+        subject: Optional[str] = None,
+        predicate: Optional[str] = None,
+        at: Optional[float] = None,
+    ) -> list[dict]:
+        """Currently-valid facts (or those valid at `at` for an as-of query)."""
+        return self.kg.query(subject=subject, predicate=predicate, at=at)
+
+    def timeline(self, subject: str) -> list[dict]:
+        """All facts about a subject, valid and superseded, oldest first."""
+        return self.kg.timeline(subject)
+
+    def reembed(self) -> int:
+        """Migrate this project's DB to the currently-configured embedder."""
+        return self.store.reembed(self.embedder)
+
+    def checkpoint(self) -> None:
+        """Fold WAL into the main file — run before backing up the .db by copying it."""
+        self.store.checkpoint()
+
+    def stats(self) -> dict:
+        con = self.store.con
+        by_tier = {
+            row["tier"]: row["c"]
+            for row in con.execute("SELECT tier, COUNT(*) c FROM memories GROUP BY tier")
+        }
+        active = con.execute("SELECT COUNT(*) c FROM memories WHERE invalid_at IS NULL").fetchone()[
+            "c"
+        ]
+        edges = con.execute("SELECT COUNT(*) c FROM edges").fetchone()["c"]
+        return {
+            "project": self.project,
+            "total": self.store.count(),
+            "active": active,
+            "by_tier": by_tier,
+            "edges": edges,
+            "embedder": self.store.embedder_identity(),
+            "db": str(self.store.path),
+        }
+
+    def serialize(self, records: list[Record]) -> str:
+        return serialize(records)
+
+    def close(self) -> None:
+        self.store.close()

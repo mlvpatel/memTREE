@@ -1,0 +1,281 @@
+"""Per-project SQLite store.
+
+Invariants enforced here:
+- one <project>.db per project (physical isolation)
+- parameterized SQL only
+- NO DELETE in write paths — `forget` sets invalid_at (supersede, don't overwrite)
+- one (model, dim) per DB (embedder-identity guard)
+Adapts the mempalace/backends/base.py (MIT) collection contract + check_embedder_identity,
+and the mem0/memory/storage.py (Apache-2.0) history-table idea.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import time
+import uuid
+from array import array
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Optional
+
+from .errors import EmbedderIdentityMismatchError
+from .lexical import fts_match_query
+from .project import project_db_path
+from .schema import apply_schema
+
+
+def _encode(vec: Optional[list[float]]) -> Optional[bytes]:
+    return array("f", vec).tobytes() if vec is not None else None
+
+
+def _decode(blob: Optional[bytes]) -> Optional[list[float]]:
+    if blob is None:
+        return None
+    a = array("f")
+    a.frombytes(blob)
+    return list(a)
+
+
+def cosine(a: list[float], b: list[float]) -> float:
+    if not a or not b or len(a) != len(b):
+        return 0.0
+    dot = sum(x * y for x, y in zip(a, b))
+    na = sum(x * x for x in a) ** 0.5
+    nb = sum(y * y for y in b) ** 0.5
+    return dot / (na * nb) if na and nb else 0.0
+
+
+@dataclass(frozen=True)
+class Record:
+    id: str
+    project: str
+    tier: str
+    text: str
+    model: Optional[str]
+    dim: Optional[int]
+    entities: list
+    valid_from: float
+    invalid_at: Optional[float]
+    source: Optional[str]
+    ts: float
+    score: float = 0.0
+
+
+def _to_record(row: sqlite3.Row, score: float = 0.0) -> Record:
+    return Record(
+        id=row["id"],
+        project=row["project"],
+        tier=row["tier"],
+        text=row["text"],
+        model=row["model"],
+        dim=row["dim"],
+        entities=json.loads(row["entities"]) if row["entities"] else [],
+        valid_from=row["valid_from"],
+        invalid_at=row["invalid_at"],
+        source=row["source"],
+        ts=row["ts"],
+        score=score,
+    )
+
+
+TIERS = ("episodic", "semantic", "procedural")
+
+
+class Store:
+    def __init__(self, project: str):
+        self.project = project
+        self.path: Path = project_db_path(project)
+        self.con = sqlite3.connect(str(self.path))
+        self.con.row_factory = sqlite3.Row
+        # WAL: readers don't block the writer (concurrent CLI + MCP host on one db)
+        self.con.execute("PRAGMA journal_mode=WAL")
+        self.con.execute("PRAGMA busy_timeout=5000")
+        apply_schema(self.con)
+
+    def checkpoint(self) -> None:
+        """Fold the WAL back into the main .db file. WAL mode means recent writes
+        can live ONLY in `<path>-wal` until this runs — a plain `cp <project>.db`
+        without it can silently miss them. Call before any file-level backup."""
+        self.con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+
+    def ensure_identity(self, model: Optional[str], dim: Optional[int]) -> None:
+        if model is None or dim is None:
+            return
+        want = f"{model}:{dim}"
+        row = self.con.execute("SELECT value FROM meta WHERE key='embedder'").fetchone()
+        if row is None:
+            self.con.execute("INSERT INTO meta(key,value) VALUES('embedder',?)", (want,))
+            self.con.commit()
+        elif row["value"] != want:
+            raise EmbedderIdentityMismatchError(
+                f"db uses {row['value']} but got {want}; re-embed required"
+            )
+
+    # ---- writes ----
+    def add(
+        self,
+        text: str,
+        *,
+        tier: str = "episodic",
+        embedding: Optional[list[float]] = None,
+        model: Optional[str] = None,
+        dim: Optional[int] = None,
+        entities: Optional[list] = None,
+        source: Optional[str] = None,
+        valid_from: Optional[float] = None,
+        ts: Optional[float] = None,
+    ) -> str:
+        self.ensure_identity(model, dim)
+        mid = uuid.uuid4().hex
+        now = time.time()
+        vf = now if valid_from is None else valid_from
+        t = now if ts is None else ts
+        self.con.execute(
+            "INSERT INTO memories"
+            "(id,project,tier,text,embedding,model,dim,entities,valid_from,invalid_at,source,ts)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                mid,
+                self.project,
+                tier,
+                text,
+                _encode(embedding),
+                model,
+                dim,
+                json.dumps(entities or []),
+                vf,
+                None,
+                source,
+                t,
+            ),
+        )
+        self.con.execute("INSERT INTO memories_fts(mid,text) VALUES(?,?)", (mid, text))
+        self.con.execute(
+            "INSERT INTO history(id,mid,event,old_text,new_text,ts) VALUES(?,?,?,?,?,?)",
+            (uuid.uuid4().hex, mid, "add", None, text, t),
+        )
+        self.con.commit()
+        return mid
+
+    def invalidate(self, mid: str, *, at: Optional[float] = None) -> bool:
+        at = time.time() if at is None else at
+        cur = self.con.execute(
+            "UPDATE memories SET invalid_at=? WHERE id=? AND invalid_at IS NULL", (at, mid)
+        )
+        if cur.rowcount:
+            self.con.execute(
+                "INSERT INTO history(id,mid,event,old_text,new_text,ts) VALUES(?,?,?,?,?,?)",
+                (uuid.uuid4().hex, mid, "invalidate", None, None, at),
+            )
+            self.con.commit()
+            return True
+        return False
+
+    # ---- reads ----
+    def get(self, mid: str) -> Optional[Record]:
+        row = self.con.execute("SELECT * FROM memories WHERE id=?", (mid,)).fetchone()
+        return _to_record(row) if row else None
+
+    def count(self) -> int:
+        return self.con.execute("SELECT COUNT(*) AS c FROM memories").fetchone()["c"]
+
+    def _valid_clause(self, at: Optional[float]) -> tuple[str, list]:
+        if at is None:
+            return "invalid_at IS NULL", []
+        return "valid_from<=? AND (invalid_at IS NULL OR invalid_at>?)", [at, at]
+
+    def vector_candidates(
+        self,
+        query_vec: list[float],
+        k: int,
+        *,
+        tier: Optional[str] = None,
+        at: Optional[float] = None,
+    ) -> list[tuple[str, float]]:
+        clause, params = self._valid_clause(at)
+        sql = f"SELECT id, embedding FROM memories WHERE {clause}"
+        if tier:
+            sql += " AND tier=?"
+            params = params + [tier]
+        scored = [
+            (row["id"], cosine(query_vec, v))
+            for row in self.con.execute(sql, params)
+            if (v := _decode(row["embedding"])) is not None
+        ]
+        scored.sort(key=lambda x: x[1], reverse=True)
+        return scored[:k]
+
+    def fts_candidates(
+        self,
+        query: str,
+        k: int,
+        *,
+        tier: Optional[str] = None,
+        at: Optional[float] = None,
+    ) -> list[tuple[str, float]]:
+        match = fts_match_query(query)  # OR of stopword-filtered content terms
+        if not match:
+            return []
+        # Join memories so superseded/off-tier rows never consume the LIMIT window
+        # (parity with vector_candidates — FTS rows are kept forever by design).
+        clause, params = self._valid_clause(at)
+        sql = (
+            "SELECT memories_fts.mid AS mid, bm25(memories_fts) AS b FROM memories_fts "
+            "JOIN memories ON memories.id = memories_fts.mid "
+            f"WHERE memories_fts MATCH ? AND {clause}"
+        )
+        qparams: list = [match, *params]
+        if tier:
+            sql += " AND tier=?"
+            qparams.append(tier)
+        sql += " ORDER BY b LIMIT ?"
+        qparams.append(k)
+        try:
+            rows = self.con.execute(sql, qparams).fetchall()
+        except sqlite3.OperationalError:
+            return []  # malformed FTS query -> no lexical hits (fail-closed)
+        return [(r["mid"], -float(r["b"])) for r in rows]  # bm25 lower=better -> negate
+
+    def reembed(self, embedder) -> int:
+        """Migrate the whole DB to a new embedder: re-encode every memory's vector
+        and update the (model, dim) identity. Text/validity/history are untouched
+        (embeddings are an index artifact, not content — no supersede needed)."""
+        rows = self.con.execute("SELECT id, text FROM memories ORDER BY ts").fetchall()
+        texts = [r["text"] for r in rows]
+        vecs = embedder.embed(texts) if texts else []
+        if not embedder.dim:  # lazy-dim backends (e.g. Ollama) on an empty DB
+            embedder.embed(["memtree identity probe"])
+        now = time.time()
+        for r, v in zip(rows, vecs):
+            self.con.execute(
+                "UPDATE memories SET embedding=?, model=?, dim=? WHERE id=?",
+                (_encode(v), embedder.model, embedder.dim, r["id"]),
+            )
+            self.con.execute(
+                "INSERT INTO history(id,mid,event,old_text,new_text,ts) VALUES(?,?,?,?,?,?)",
+                (uuid.uuid4().hex, r["id"], "reembed", None, None, now),
+            )
+        self.con.execute(
+            "INSERT INTO meta(key,value) VALUES('embedder',?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (f"{embedder.model}:{embedder.dim}",),
+        )
+        self.con.commit()
+        return len(rows)
+
+    def embedder_identity(self) -> Optional[str]:
+        row = self.con.execute("SELECT value FROM meta WHERE key='embedder'").fetchone()
+        return row["value"] if row else None
+
+    def records_by_ids(self, ids: list[str]) -> dict[str, Record]:
+        if not ids:
+            return {}
+        placeholders = ",".join("?" * len(ids))  # only '?' — ids bound as parameters
+        sql = f"SELECT * FROM memories WHERE id IN ({placeholders})"
+        rows = self.con.execute(sql, ids).fetchall()
+        return {r["id"]: _to_record(r) for r in rows}
+
+    def close(self) -> None:
+        self.con.close()

@@ -1,0 +1,43 @@
+[project]
+name = "memtree"
+version = "0.1.0"
+description = "Local-first, per-project-isolated, cross-LLM long-term memory."
+requires-python = ">=3.12"
+# stdlib-first core (no runtime deps). Real backends are optional extras.
+dependencies = []
+
+[project.optional-dependencies]
+fast = ["fastembed>=0.4"]              # lean local embeddings (ONNX)
+# accuracy-max: bge-m3 + reranker-v2-m3. transformers pinned <5 — FlagEmbedding 1.3's
+# reranker calls tokenizer.prepare_for_model, removed in transformers v5.
+flag = ["FlagEmbedding>=1.3", "transformers>=4.44,<5"]
+vec = ["sqlite-vec>=0.1"]              # ANN store (graduation path)
+np = ["numpy>=1.26"]
+
+[dependency-groups]
+dev = ["pytest>=8", "pytest-cov>=5", "ruff>=0.6", "mypy>=1.11"]
+
+[project.scripts]
+memtree = "memtree.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/memtree"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 100
+
+[tool.mypy]
+python_version = "3.12"
+
+# Optional heavy backends ship no type stubs; they are import-guarded at runtime.
+[[tool.mypy.overrides]]
+module = ["fastembed.*", "FlagEmbedding.*", "sqlite_vec.*", "torch.*"]
+ignore_missing_imports = true

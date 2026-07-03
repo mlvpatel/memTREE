@@ -1,0 +1,160 @@
+"""memtree CLI — every command requires --project (isolation). User errors
+(bad project name, invalid tier, out-of-order fact writes) print a one-line
+message and exit 1; tracebacks are reserved for actual bugs."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import subprocess
+import sys
+from typing import Optional
+
+from .core import MemTree
+from .errors import MemTreeError
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="memtree", description="local per-project memory")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    def with_project(sp):
+        sp.add_argument("--project", required=True)
+
+    a = sub.add_parser("add")
+    with_project(a)
+    a.add_argument("text")
+    a.add_argument("--tier", default="episodic", choices=["episodic", "semantic", "procedural"])
+    a.add_argument("--source")
+    a.add_argument("--infer", action="store_true")
+    a.add_argument("--at", type=float)
+    s = sub.add_parser("search")
+    with_project(s)
+    s.add_argument("query")
+    s.add_argument("--k", type=int, default=8)
+    s.add_argument("--tier")
+    s.add_argument("--at", type=float, help="as-of query: only facts valid at this time")
+    s.add_argument("--toon", action="store_true")
+    g = sub.add_parser("get")
+    with_project(g)
+    g.add_argument("id")
+    fo = sub.add_parser("forget")
+    with_project(fo)
+    fo.add_argument("id")
+    rc = sub.add_parser("reconcile")
+    with_project(rc)
+    rc.add_argument("observation")
+    sub.add_parser("stats").add_argument("--project", required=True)
+    sub.add_parser("new-db").add_argument("--project", required=True)
+    sub.add_parser("reembed").add_argument("--project", required=True)
+    sub.add_parser("checkpoint").add_argument("--project", required=True)
+    u = sub.add_parser("up")
+    u.add_argument("--project", required=True)
+    u.add_argument("--no-run", action="store_true")
+    sub.add_parser("mcp")  # run the stdio MCP server (project is per-call)
+    ft = sub.add_parser("fact")
+    with_project(ft)
+    ft.add_argument("--subject", required=True)
+    ft.add_argument("--predicate", required=True)
+    ft.add_argument("--object", required=True, dest="obj")
+    ft.add_argument("--at", type=float)
+    ft.add_argument("--source")
+    rf = sub.add_parser("recall")
+    with_project(rf)
+    rf.add_argument("--subject")
+    rf.add_argument("--predicate")
+    rf.add_argument("--at", type=float)
+    tl = sub.add_parser("timeline")
+    with_project(tl)
+    tl.add_argument("--subject", required=True)
+    return p
+
+
+def main(argv: Optional[list[str]] = None) -> int:
+    args = _build_parser().parse_args(argv)
+
+    if args.cmd == "up":
+        from .docker_up import up
+
+        try:
+            up(args.project, run=not args.no_run)
+        except (MemTreeError, subprocess.CalledProcessError) as e:
+            print(f"memtree: {e}", file=sys.stderr)
+            return 1
+        return 0
+    if args.cmd == "mcp":
+        from .mcp_server import serve
+
+        serve()
+        return 0
+
+    try:
+        mt = MemTree(args.project)
+    except MemTreeError as e:
+        print(f"memtree: {e}", file=sys.stderr)
+        return 1
+    try:
+        if args.cmd == "add":
+            print(
+                "\n".join(
+                    mt.add(
+                        args.text,
+                        tier=args.tier,
+                        source=args.source,
+                        infer=args.infer,
+                        at=args.at,
+                    )
+                )
+            )
+        elif args.cmd == "search":
+            res = mt.search(args.query, k=args.k, tier=args.tier, at=args.at)
+            if res.refused:
+                print("(no memory) " + (res.reason or ""))
+            elif args.toon:
+                print(mt.serialize(res.records))
+            else:
+                print("\n".join(f"[{r.score:.3f}] {r.text}" for r in res.records))
+        elif args.cmd == "get":
+            r = mt.get(args.id)
+            print(r.text if r else "(not found)")
+        elif args.cmd == "forget":
+            print("invalidated" if mt.forget(args.id) else "(not found or already invalid)")
+        elif args.cmd == "reconcile":
+            ids = mt.reconcile(args.observation)
+            print("\n".join(ids) if ids else "(no facts / no llm)")
+        elif args.cmd == "fact":
+            mt.set_fact(args.subject, args.predicate, args.obj, at=args.at, source=args.source)
+            print(f"{args.subject} {args.predicate} -> {args.obj}")
+        elif args.cmd == "recall":
+            facts = mt.recall_facts(subject=args.subject, predicate=args.predicate, at=args.at)
+            print(
+                "\n".join(f"{f['subject']} {f['predicate']} {f['object']}" for f in facts)
+                or "(none)"
+            )
+        elif args.cmd == "timeline":
+            rows = mt.timeline(args.subject)
+            for f in rows:
+                state = "valid" if f["invalid_at"] is None else "ended"
+                print(f"[{state}] {f['subject']} {f['predicate']} {f['object']}")
+            if not rows:
+                print("(none)")
+        elif args.cmd == "reembed":
+            n = mt.reembed()
+            print(f"re-embedded {n} memories -> {mt.stats()['embedder']}")
+        elif args.cmd == "checkpoint":
+            mt.checkpoint()
+            print(f"checkpointed: {mt.stats()['db']} (safe to `cp` now)")
+        elif args.cmd == "stats":
+            print(json.dumps(mt.stats(), indent=2))
+        elif args.cmd == "new-db":
+            print(f"ready: {mt.stats()['db']}")
+    except MemTreeError as e:
+        print(f"memtree: {e}", file=sys.stderr)
+        return 1
+    finally:
+        mt.close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

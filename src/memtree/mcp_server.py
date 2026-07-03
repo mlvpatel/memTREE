@@ -1,0 +1,250 @@
+"""memTREE MCP server (stdio, JSON-RPC 2.0). Every tool takes an explicit
+`project` and opens only that project's DB. Uniform result rows serialize to TOON."""
+
+from __future__ import annotations
+
+import json
+import sys
+from typing import Optional
+
+from .core import MemTree
+from .errors import MemTreeError
+
+_NUMERIC_ARGS = ("at", "threshold")  # must be real numbers before they touch SQL/formatting
+
+_STR = {"type": "string"}
+_INT = {"type": "integer"}
+_BOOL = {"type": "boolean"}
+_NUM = {"type": "number"}
+
+# name, description, tool-specific properties, required (project is always required)
+TOOLS = [
+    (
+        "memory_add",
+        "Add a memory to a project",
+        {"text": _STR, "tier": _STR, "source": _STR, "infer": _BOOL, "at": _NUM},
+        ["text"],
+    ),
+    (
+        "memory_search",
+        "Search a project's memory (hybrid + rerank); `at` = as-of query",
+        {"query": _STR, "k": _INT, "tier": _STR, "at": _NUM, "threshold": _NUM},
+        ["query"],
+    ),
+    ("memory_get", "Get a memory by id", {"id": _STR}, ["id"]),
+    ("memory_forget", "Invalidate a memory (soft, supersede)", {"id": _STR}, ["id"]),
+    (
+        "memory_reconcile",
+        "Reconcile an observation into facts (optional LLM)",
+        {"observation": _STR},
+        ["observation"],
+    ),
+    (
+        "memory_fact",
+        "Assert subject-predicate-object; supersedes prior value (keeps both)",
+        {"subject": _STR, "predicate": _STR, "object": _STR, "at": _NUM, "source": _STR},
+        ["subject", "predicate", "object"],
+    ),
+    (
+        "memory_recall",
+        "Recall currently-valid facts (or as-of `at`)",
+        {"subject": _STR, "predicate": _STR, "at": _NUM},
+        [],
+    ),
+    (
+        "memory_timeline",
+        "Full history of a subject's facts (valid + superseded)",
+        {"subject": _STR},
+        ["subject"],
+    ),
+    ("memory_stats", "Project memory stats", {}, []),
+]
+
+_FACT_KEYS = ("subject", "predicate", "object", "valid_from", "invalid_at")
+
+
+def _tools_list() -> dict:
+    return {
+        "tools": [
+            {
+                "name": n,
+                "description": d,
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {"project": _STR, **props},
+                    "required": ["project"] + req,
+                },
+            }
+            for n, d, props, req in TOOLS
+        ]
+    }
+
+
+def _text(s: str, is_error: bool = False) -> dict:
+    out: dict[str, object] = {"content": [{"type": "text", "text": s}]}
+    if is_error:
+        out["isError"] = True
+    return out
+
+
+def _coerce_numeric_args(args: dict) -> dict:
+    """MCP hosts send JSON; a client that ignores the declared `number` schema
+    can pass a string. Coerce here — BEFORE anything reaches SQL/formatting —
+    so bad input surfaces as isError at call time instead of persisting garbage
+    that permanently breaks later reads (e.g. `f'{x:.0f}'` on a stored string)."""
+    out = dict(args)
+    for key in _NUMERIC_ARGS:
+        if key in out and out[key] is not None:
+            try:
+                out[key] = float(out[key])
+            except (TypeError, ValueError):
+                raise MemTreeError(f"{key!r} must be a number, got {out[key]!r}") from None
+    if "k" in out and out["k"] is not None:
+        try:
+            out["k"] = int(out["k"])
+        except (TypeError, ValueError):
+            raise MemTreeError(f"'k' must be an integer, got {out['k']!r}") from None
+    return out
+
+
+_SHARED: dict = {}
+
+
+def _shared() -> dict:
+    """Build the embedder/reranker/llm ONCE per server process and reuse them
+    across calls. They are project-independent (the model is the same for every
+    project); only the per-project DB is opened per call. Without this, a heavy
+    backend like bge-m3 would reload ~GBs of weights on every single tool call."""
+    if not _SHARED:
+        from .factory import make_embedder, make_llm, make_reranker
+
+        _SHARED["embedder"] = make_embedder()
+        _SHARED["llm"] = make_llm()
+        _SHARED["reranker"] = make_reranker()
+    return _SHARED
+
+
+def _call(name: str, args: dict) -> dict:
+    project = args.get("project")
+    if not project:
+        return _text("error: 'project' is required", is_error=True)
+    args = _coerce_numeric_args(args)
+    s = _shared()
+    mt = MemTree(project, embedder=s["embedder"], llm=s["llm"], reranker=s["reranker"])
+    try:
+        if name == "memory_add":
+            ids = mt.add(
+                args.get("text", ""),
+                tier=args.get("tier", "episodic"),
+                source=args.get("source"),
+                infer=bool(args.get("infer")),
+                at=args.get("at"),
+            )
+            return _text(f"added {len(ids)}: {','.join(ids)}")
+        if name == "memory_search":
+            res = mt.search(
+                args.get("query", ""),
+                k=args.get("k") or 8,
+                tier=args.get("tier"),
+                at=args.get("at"),
+                threshold=args.get("threshold"),
+            )
+            return _text(
+                "(no memory) " + (res.reason or "") if res.refused else mt.serialize(res.records)
+            )
+        if name == "memory_get":
+            r = mt.get(args.get("id", ""))
+            return _text(r.text if r else "(not found)")
+        if name == "memory_forget":
+            return _text("invalidated" if mt.forget(args.get("id", "")) else "(not found)")
+        if name == "memory_reconcile":
+            ids = mt.reconcile(args.get("observation", ""))
+            return _text(f"reconciled {len(ids)}")
+        if name == "memory_fact":
+            mt.set_fact(
+                args.get("subject", ""),
+                args.get("predicate", ""),
+                args.get("object", ""),
+                at=args.get("at"),
+                source=args.get("source"),
+            )
+            return _text(f"{args.get('subject')} {args.get('predicate')} -> {args.get('object')}")
+        if name == "memory_recall":
+            facts = mt.recall_facts(
+                subject=args.get("subject"), predicate=args.get("predicate"), at=args.get("at")
+            )
+            return _text(json.dumps([{k: f[k] for k in _FACT_KEYS} for f in facts]))
+        if name == "memory_timeline":
+            rows = mt.timeline(args.get("subject", ""))
+            return _text(json.dumps([{k: f[k] for k in _FACT_KEYS} for f in rows]))
+        if name == "memory_stats":
+            return _text(json.dumps(mt.stats()))
+        return _text(f"unknown tool {name}", is_error=True)
+    finally:
+        mt.close()
+
+
+def handle(req: object) -> Optional[dict]:
+    # A stdin line can be valid JSON that isn't a JSON-RPC object at all (a
+    # bare `[]`, `"ping"`, `42`, ...). Reject it as a protocol error instead
+    # of calling `.get` on something that isn't a dict — that AttributeError
+    # is exactly what used to escape serve()'s own crash-recovery handler.
+    if not isinstance(req, dict):
+        return {
+            "jsonrpc": "2.0",
+            "id": None,
+            "error": {"code": -32600, "message": "invalid request: expected a JSON object"},
+        }
+    rid = req.get("id")
+    method = req.get("method")
+    params = req.get("params")
+    params = params if isinstance(params, dict) else {}
+    if method == "initialize":
+        result = {
+            "protocolVersion": "2024-11-05",
+            "capabilities": {"tools": {}},
+            "serverInfo": {"name": "memtree", "version": "0.1.0"},
+        }
+    elif method == "tools/list":
+        result = _tools_list()
+    elif method == "tools/call":
+        try:
+            result = _call(params.get("name", ""), params.get("arguments") or {})
+        except Exception as e:  # noqa: BLE001 — a bad tool call must NEVER kill the server
+            result = _text(f"error: {type(e).__name__}: {e}", is_error=True)
+    elif method == "notifications/initialized":
+        return None
+    else:
+        return {
+            "jsonrpc": "2.0",
+            "id": rid,
+            "error": {"code": -32601, "message": "method not found"},
+        }
+    return {"jsonrpc": "2.0", "id": rid, "result": result}
+
+
+def serve() -> None:
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            req = json.loads(line)
+        except ValueError:
+            continue
+        try:
+            resp = handle(req)
+        except Exception as e:  # noqa: BLE001 — belt-and-suspenders: keep serving
+            rid = req.get("id") if isinstance(req, dict) else None
+            resp = {
+                "jsonrpc": "2.0",
+                "id": rid,
+                "error": {"code": -32603, "message": f"{type(e).__name__}: {e}"},
+            }
+        if resp is not None:
+            sys.stdout.write(json.dumps(resp) + "\n")
+            sys.stdout.flush()
+
+
+if __name__ == "__main__":
+    serve()

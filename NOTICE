@@ -1,0 +1,25 @@
+memTREE
+Copyright 2026 Malav Patel
+
+This product includes software adapted from the following open-source projects.
+Each adapted source file carries an inline `# Adapted from ...` header identifying
+the origin and its license (see rules/RULES.md invariant C1).
+
+1. mem0  — https://github.com/mem0ai/mem0
+   License: Apache License 2.0
+   Adapted: BM25 score normalization and hybrid score fusion
+   (mem0/utils/scoring.py), the additive fact-extraction prompt
+   (mem0/configs/prompts.py), and the SQLite history/audit idea
+   (mem0/memory/storage.py).
+
+2. mempalace — https://github.com/ (user's local repo, mempalace-develop)
+   License: MIT
+   Adapted: the provider-behind-one-interface embedding/LLM client design and
+   `_endpoint_is_local` egress gate (mempalace/llm_client.py, embedding.py), the
+   backend/collection contract + `check_embedder_identity` (backends/base.py), and
+   the bi-temporal knowledge-graph model (knowledge_graph.py).
+
+The Apache-2.0 portions (item 1) are redistributed under the terms of the Apache
+License, Version 2.0; a copy is available at
+http://www.apache.org/licenses/LICENSE-2.0 . This NOTICE file is provided to
+satisfy Section 4(d) of that license.

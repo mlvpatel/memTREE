@@ -1,0 +1,89 @@
+"""Zero-LLM hybrid retrieval: over-fetch (vector + FTS5) -> fuse -> validity/as-of
+-> grounding threshold/refusal -> verbatim records with scores.
+
+The memory layer NEVER generates and NEVER imports the LLM gateway (anti-hallucination
+by construction). KG boost is injected by Phase 3; reranker by Phase 5.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+from typing import Callable, Optional
+
+from .embed import Embedder
+from .fusion import fuse
+from .lexical import get_bm25_params, normalize_bm25
+from .store import Record, Store
+
+# reranker: (query, records) -> reordered records
+Reranker = Callable[[str, list[Record]], list[Record]]
+# kg boost: (query) -> {memory_id: boost in [0,1]}
+KGBoost = Callable[[str], dict]
+
+
+@dataclass(frozen=True)
+class RetrievalResult:
+    records: list[Record]
+    refused: bool
+    reason: Optional[str] = None
+
+
+def search(
+    store: Store,
+    embedder: Embedder,
+    query: str,
+    *,
+    k: int = 8,
+    tier: Optional[str] = None,
+    at: Optional[float] = None,
+    threshold: Optional[float] = None,
+    over_fetch: int = 4,
+    reranker: Optional[Reranker] = None,
+    kg_boost: Optional[KGBoost] = None,
+) -> RetrievalResult:
+    if threshold is None:
+        from .config import get_profile
+
+        threshold = get_profile().grounding_threshold
+
+    of = max(k * over_fetch, k)
+    qvec = embedder.embed([query])[0]
+
+    semantic = {i: max(0.0, s) for i, s in store.vector_candidates(qvec, of, tier=tier, at=at)}
+    mid, steep = get_bm25_params(query)
+    bm25 = {
+        i: normalize_bm25(s, mid, steep)
+        for i, s in store.fts_candidates(query, of, tier=tier, at=at)
+    }
+    boosts = kg_boost(query) if kg_boost else {}
+
+    fused = fuse(semantic, bm25, boosts, top_k=of)
+    if not fused:
+        return RetrievalResult([], refused=True, reason="no memory above grounding threshold")
+
+    # Validity/as-of/tier AND the grounding threshold are enforced HERE (single
+    # choke-point): no candidate source can leak a superseded/off-tier row, and every
+    # returned record is individually grounded (>= threshold), never just the top one.
+    recs = store.records_by_ids([i for i, _, _ in fused])
+    cand = [
+        (i, sc)
+        for i, sc, _ in fused
+        if i in recs and sc >= threshold and _valid_at(recs[i], tier, at)
+    ]
+    if not cand:
+        return RetrievalResult([], refused=True, reason="no memory above grounding threshold")
+
+    # rerank the full over-fetched pool (better precision), then truncate to k
+    top = cand if reranker else cand[:k]
+    ordered = [replace(recs[i], score=sc) for i, sc in top]
+    if reranker and ordered:
+        ordered = reranker(query, ordered)
+    return RetrievalResult(ordered[:k], refused=False)
+
+
+def _valid_at(r: Record, tier: Optional[str], at: Optional[float]) -> bool:
+    if tier and r.tier != tier:
+        return False
+    if at is None:
+        return r.invalid_at is None
+    return r.valid_from <= at and (r.invalid_at is None or r.invalid_at > at)

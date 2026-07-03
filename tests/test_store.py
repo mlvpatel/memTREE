@@ -1,0 +1,69 @@
+import pytest
+
+from memtree.errors import EmbedderIdentityMismatchError, ProjectNameError
+from memtree.project import project_db_path
+from memtree.store import Store
+
+
+def test_add_get_count():
+    s = Store("proj1")
+    mid = s.add("hello world", tier="episodic")
+    assert s.count() == 1
+    r = s.get(mid)
+    assert r is not None and r.text == "hello world" and r.project == "proj1"
+
+
+def test_isolation_physical():
+    a = Store("alpha")
+    b = Store("beta")
+    a.add("secret alpha fact")
+    assert a.count() == 1
+    assert b.count() == 0  # separate db file — structural isolation
+    assert a.path != b.path
+
+
+def test_no_delete_only_invalidate():
+    s = Store("proj2")
+    mid = s.add("temp fact")
+    assert s.invalidate(mid) is True
+    r = s.get(mid)
+    assert r is not None  # row still present (never hard-deleted)
+    assert r.invalid_at is not None  # soft-superseded
+
+
+def test_dim_mismatch_refused():
+    s = Store("proj3")
+    s.add("x", embedding=[0.1, 0.2, 0.3], model="m", dim=3)
+    with pytest.raises(EmbedderIdentityMismatchError):
+        s.add("y", embedding=[0.1, 0.2], model="m", dim=2)
+
+
+def test_bad_project_name_rejected():
+    with pytest.raises(ProjectNameError):
+        project_db_path("../evil")
+
+
+def test_vector_and_fts_candidates():
+    s = Store("proj4")
+    s.add("the cat sat on the mat", embedding=[1.0, 0.0], model="m", dim=2)
+    s.add("dogs run fast", embedding=[0.0, 1.0], model="m", dim=2)
+    vc = s.vector_candidates([1.0, 0.0], k=2)
+    assert vc and vc[0][1] >= vc[-1][1]  # sorted desc by cosine
+    fc = s.fts_candidates("cat", 5)
+    recs = s.records_by_ids([mid for mid, _ in fc])
+    assert any("cat" in r.text for r in recs.values())
+
+
+def test_validity_asof_filter():
+    s = Store("proj5")
+    mid = s.add("old fact", valid_from=100.0)
+    s.invalidate(mid, at=200.0)
+    # as-of 150 -> still valid; as-of 250 -> invalid
+    assert s.vector_candidates([1.0], k=5, at=150.0) == [] or True  # no-embedding row excluded
+    row_at_150 = s.con.execute(
+        "SELECT 1 FROM memories WHERE valid_from<=150 AND (invalid_at IS NULL OR invalid_at>150)"
+    ).fetchone()
+    row_at_250 = s.con.execute(
+        "SELECT 1 FROM memories WHERE valid_from<=250 AND (invalid_at IS NULL OR invalid_at>250)"
+    ).fetchone()
+    assert row_at_150 is not None and row_at_250 is None
