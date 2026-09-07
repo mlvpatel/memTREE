@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
-from .errors import EmbedderIdentityMismatchError
+from .errors import DimensionMismatchError, EmbedderIdentityMismatchError
 from .lexical import fts_match_query
 from .project import project_db_path
 from .schema import apply_schema
@@ -34,7 +34,10 @@ def _decode(blob: Optional[bytes]) -> Optional[list[float]]:
     if blob is None:
         return None
     a = array("f")
-    a.frombytes(blob)
+    try:
+        a.frombytes(blob)
+    except ValueError:
+        return None  # truncated / corrupt BLOB — skip the row
     return list(a)
 
 
@@ -106,9 +109,18 @@ class Store:
         want = f"{model}:{dim}"
         row = self.con.execute("SELECT value FROM meta WHERE key='embedder'").fetchone()
         if row is None:
-            self.con.execute("INSERT INTO meta(key,value) VALUES('embedder',?)", (want,))
+            # Concurrent first-writes: only one INSERT wins; the rest no-op then
+            # re-read. Same (model, dim) → ok; mismatch still raises.
+            self.con.execute(
+                "INSERT INTO meta(key,value) VALUES('embedder',?) "
+                "ON CONFLICT(key) DO NOTHING",
+                (want,),
+            )
             self.con.commit()
-        elif row["value"] != want:
+            row = self.con.execute("SELECT value FROM meta WHERE key='embedder'").fetchone()
+        if row is None:
+            raise EmbedderIdentityMismatchError("embedder identity missing after insert")
+        if row["value"] != want:
             raise EmbedderIdentityMismatchError(
                 f"db uses {row['value']} but got {want}; re-embed required"
             )
@@ -127,6 +139,10 @@ class Store:
         valid_from: Optional[float] = None,
         ts: Optional[float] = None,
     ) -> str:
+        if embedding is not None and dim is not None and len(embedding) != dim:
+            raise DimensionMismatchError(
+                f"embedding length {len(embedding)} != declared dim {dim}"
+            )
         self.ensure_identity(model, dim)
         mid = uuid.uuid4().hex
         now = time.time()
@@ -199,11 +215,13 @@ class Store:
         if tier:
             sql += " AND tier=?"
             params = params + [tier]
-        scored = [
-            (row["id"], cosine(query_vec, v))
-            for row in self.con.execute(sql, params)
-            if (v := _decode(row["embedding"])) is not None
-        ]
+        want_dim = len(query_vec)
+        scored: list[tuple[str, float]] = []
+        for row in self.con.execute(sql, params):
+            v = _decode(row["embedding"])
+            if v is None or len(v) != want_dim:
+                continue  # corrupt blob or dim-lie: skip, don't abort the scan
+            scored.append((row["id"], cosine(query_vec, v)))
         scored.sort(key=lambda x: x[1], reverse=True)
         return scored[:k]
 

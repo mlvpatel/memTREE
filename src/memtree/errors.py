@@ -19,5 +19,9 @@ class EmbedderIdentityMismatchError(MemTreeError):
     pass
 
 
+class SchemaVersionError(MemTreeError):
+    pass
+
+
 class CrossProjectAccessError(MemTreeError):
     pass

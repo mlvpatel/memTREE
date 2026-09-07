@@ -10,13 +10,12 @@ from __future__ import annotations
 
 import json
 import os
-import sys
 import urllib.request
 from dataclasses import dataclass
 from typing import Callable, Optional
 
 from .errors import MemTreeError
-from .netutil import endpoint_is_local as _endpoint_is_local
+from .netutil import assert_endpoint_allowed, endpoint_is_local as _endpoint_is_local, urlopen_guarded
 
 
 @dataclass(frozen=True)
@@ -29,7 +28,7 @@ class LLMResponse:
 
 def _post(url: str, body: dict, headers: dict, timeout: int = 120) -> dict:
     req = urllib.request.Request(url, data=json.dumps(body).encode(), headers=headers)
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with urlopen_guarded(req, timeout=timeout) as resp:
         return json.loads(resp.read().decode())
 
 
@@ -62,7 +61,13 @@ class OllamaProvider(LLMProvider):
 
     def __init__(self, model: str = "qwen2.5:7b-instruct", endpoint: Optional[str] = None):
         super().__init__(
-            model, (endpoint or os.environ.get("OLLAMA_URL", "http://localhost:11434")).rstrip("/")
+            model,
+            (
+                endpoint
+                or os.environ.get("MEMTREE_LLM_ENDPOINT")
+                or os.environ.get("OLLAMA_URL")
+                or "http://localhost:11434"
+            ).rstrip("/"),
         )
 
     def generate(self, system: str, user: str) -> LLMResponse:  # pragma: no cover - network
@@ -155,12 +160,11 @@ def get_provider(name: str, model: Optional[str] = None) -> LLMProvider:
         raise MemTreeError(
             f"unknown LLM provider {name!r}; choose from {['ollama', 'anthropic', *_OPENAI_COMPAT]}"
         )
-    if p.is_external:  # P4: warn before memory-derived text leaves the machine
-        print(
-            f"memTREE: WARNING — LLM provider {name!r} endpoint {p.endpoint} is external; "
-            "consolidation sends memory-derived text off-machine.",
-            file=sys.stderr,
-        )
+    override = os.environ.get("MEMTREE_LLM_ENDPOINT")
+    if override and not (name == "ollama" or name.startswith("ollama:")):
+        # Alias maps onto the real provider endpoint (hooks/no-cloud-egress.sh).
+        p.endpoint = override.rstrip("/")
+    assert_endpoint_allowed(p.endpoint, purpose="LLM")
     return p
 
 

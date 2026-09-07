@@ -14,10 +14,12 @@ echo "$payload" | grep -Eiq '"file_path"[[:space:]]*:[[:space:]]*"[^"]*(/memory/
 
 if echo "$payload" | grep -Eiq \
   -e 'sk-(ant-)?[A-Za-z0-9_-]{16,}' \
+  -e 'sk_(live|test)_[A-Za-z0-9]{8,}' \
   -e '-----BEGIN [A-Z ]*PRIVATE KEY' \
   -e 'AKIA[0-9A-Z]{16}' \
   -e 'AIza[0-9A-Za-z_-]{35}' \
   -e 'gh[pousr]_[A-Za-z0-9]{20,}' \
+  -e 'github_pat_[A-Za-z0-9_]{20,}' \
   -e 'xox[baprs]-[A-Za-z0-9-]{10,}' \
   -e 'bearer[[:space:]]+[A-Za-z0-9._-]{16,}' \
   -e '://[^:/[:space:]]+:[^@/[:space:]]+@' \

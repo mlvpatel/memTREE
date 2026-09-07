@@ -1,0 +1,14 @@
+# Changelog
+
+## Unreleased
+
+Audit-gap upgrade (no release yet):
+
+- **P0** Concurrent first-write embedder identity uses `INSERT … ON CONFLICT DO NOTHING` then re-read.
+- **P1** One egress gate (`assert_endpoint_allowed`) for embed + LLM; `MEMTREE_EMBED_URL` / `MEMTREE_LLM_ENDPOINT` aliases; redirects disabled.
+- **P1** `endpoint_is_local` trusts loopback + RFC1918 + Tailscale CGNAT + IPv6 ULA only — not IMDS / `*.local`.
+- **P1** Secrets redacted on `set_fact`, `source`, and search queries; `github_pat_` / Stripe `sk_live_`/`sk_test_` patterns. PII (names/emails) is not redacted.
+- **P1** `MEMTREE_PROJECTS` allowlist (fail-closed when set). MCP tools `memory_checkpoint` + `memory_reembed`. CLI search prints provenance and accepts `--threshold`.
+- **P1** HuggingFace telemetry silenced (`HF_HUB_DISABLE_TELEMETRY=1`); `stats()` reports stub vs requested embedder. `MEMTREE_STRICT_EMBED=1` is the air-gap default.
+- **P2** Corrupt embedding BLOBs skipped; `k <= 0` rejected; schema_version compared on open; FlagReranker ties break on id.
+- **P2** sqlite-vec ANN / vec0 is **not in v0.1** (exact cosine over float32 BLOBs). GitHub CI for `mlvpatel/memTHREE`.

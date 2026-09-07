@@ -2,14 +2,15 @@
 
 ## Python API (the core)
 - `mem = MemTree(project="myproj")`  → opens `~/.memtree/myproj.db`
-- `mem.add(text, *, tier="episodic|semantic|procedural", source=None, entities=None) -> id`
-- `mem.search(query, *, k=8, tier=None, at=None) -> list[Record]`  (at = as-of timestamp; honors valid_from/invalid_at)
-- `mem.forget(id | predicate)`  → sets `invalid_at` (never hard-deletes by default)
+- `mem.add(text, *, tier="episodic|semantic|procedural", source=None, entities=None) -> list[id]`
+- `mem.search(query, *, k=8, tier=None, at=None, threshold=None) -> RetrievalResult`  (at = as-of timestamp; honors valid_from/invalid_at; `k` must be > 0)
+- `mem.forget(id=None, *, predicate=None)`  → sets `invalid_at` (never hard-deletes by default)
 - `mem.reconcile(observation)`  → optional LLM add/update/invalidate
+- `mem.checkpoint()` / `mem.reembed()`  → WAL flush / embedder migration
 
 ## Record schema (one row)
 `id · project · tier · text · embedding · model · dim · entities(json) · valid_from · invalid_at · source · ts`
 
-## MCP tools (server surface)
-`memory_add`, `memory_search`, `memory_get`, `memory_forget`, `memory_reconcile`, `memory_stats`.
-Every tool takes an explicit `project`. Return retrieved rows serialized as **TOON** when uniform.
+## MCP tools (server surface, stdio JSON-RPC only — no HTTP MCP)
+`memory_add`, `memory_search`, `memory_get`, `memory_forget`, `memory_reconcile`, `memory_fact`, `memory_recall`, `memory_timeline`, `memory_stats`, `memory_checkpoint`, `memory_reembed`.
+Every tool takes an explicit `project`. If `MEMTREE_PROJECTS` is set, unknown projects are rejected. Return retrieved rows serialized as **TOON** when uniform.

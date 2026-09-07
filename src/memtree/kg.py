@@ -95,6 +95,24 @@ class KnowledgeGraph:
         self.con.commit()
         return cur.rowcount
 
+    def invalidate_predicate(self, predicate: str, *, at: Optional[float] = None) -> int:
+        """Soft-invalidate every currently-valid edge with this predicate."""
+        at = time.time() if at is None else at
+        cur = self.con.execute(
+            "UPDATE edges SET invalid_at=? WHERE predicate=? AND invalid_at IS NULL",
+            (at, predicate),
+        )
+        if cur.rowcount:
+            self._audit(
+                "edge_invalidate",
+                "*",
+                predicate,
+                {"object": None, "at": at, "closed": cur.rowcount},
+                at,
+            )
+        self.con.commit()
+        return cur.rowcount
+
     def set_fact(
         self,
         subject: str,

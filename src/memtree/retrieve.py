@@ -1,8 +1,9 @@
-"""Zero-LLM hybrid retrieval: over-fetch (vector + FTS5) -> fuse -> validity/as-of
--> grounding threshold/refusal -> verbatim records with scores.
+"""Zero-LLM hybrid retrieval: over-fetch (vector + FTS5) -> fuse (semantic +
+lexical + KG boost) -> grounding threshold/refusal -> optional cross-encoder
+rerank -> verbatim records with scores.
 
 The memory layer NEVER generates and NEVER imports the LLM gateway (anti-hallucination
-by construction). KG boost is injected by Phase 3; reranker by Phase 5.
+by construction).
 """
 
 from __future__ import annotations
@@ -10,9 +11,12 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from typing import Callable, Optional
 
+from .config import get_profile
 from .embed import Embedder
+from .errors import MemTreeError
 from .fusion import fuse
 from .lexical import get_bm25_params, normalize_bm25
+from .redact import redact
 from .store import Record, Store
 
 # reranker: (query, records) -> reordered records
@@ -41,11 +45,12 @@ def search(
     reranker: Optional[Reranker] = None,
     kg_boost: Optional[KGBoost] = None,
 ) -> RetrievalResult:
+    if k <= 0:
+        raise MemTreeError(f"k must be a positive integer, got {k}")
     if threshold is None:
-        from .config import get_profile
-
         threshold = get_profile().grounding_threshold
 
+    query, _secrets = redact(query)
     of = max(k * over_fetch, k)
     qvec = embedder.embed([query])[0]
 

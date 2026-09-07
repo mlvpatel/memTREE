@@ -10,7 +10,7 @@ import pytest
 from memtree import retrieve, schema, store
 from memtree.cli import main
 from memtree.core import MemTree
-from memtree.errors import EmbedderIdentityMismatchError, ProjectNameError
+from memtree.errors import EmbedderIdentityMismatchError, ProjectNameError, SchemaVersionError
 from memtree.redact import redact
 from memtree.store import Store
 
@@ -119,6 +119,22 @@ def test_retrieve_has_no_llm_dependency():
 # --- S4: schema is versioned ------------------------------------------------
 def test_schema_versioned():
     assert isinstance(schema.SCHEMA_VERSION, int) and schema.SCHEMA_VERSION >= 1
+
+
+def test_schema_refuses_newer_and_older_without_migration(tmp_path, monkeypatch):
+    monkeypatch.setenv("MEMTREE_HOME", str(tmp_path))
+    st = Store("schemaver")
+    st.con.execute("UPDATE meta SET value='99' WHERE key='schema_version'")
+    st.con.commit()
+    st.close()
+    with pytest.raises(SchemaVersionError):
+        Store("schemaver")
+    st2 = Store("schemaold")
+    st2.con.execute("UPDATE meta SET value='0' WHERE key='schema_version'")
+    st2.con.commit()
+    st2.close()
+    with pytest.raises(SchemaVersionError):
+        Store("schemaold")
 
 
 # --- P5: secrets are redacted before persist / egress -----------------------

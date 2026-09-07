@@ -12,7 +12,7 @@
   <img alt="Embeddings" src="https://img.shields.io/badge/embeddings-BGE--M3-FFD21E?logo=huggingface&logoColor=black">
   <img alt="Protocol" src="https://img.shields.io/badge/interface-MCP%20%2B%20CLI-6E56CF">
   <img alt="Local-first" src="https://img.shields.io/badge/local--first-no%20telemetry-2ea44f">
-  <img alt="Tests" src="https://img.shields.io/badge/tests-82%20passing-2ea44f">
+  <img alt="Tests" src="https://img.shields.io/badge/tests-170%20passing-2ea44f">
   <img alt="Coverage" src="https://img.shields.io/badge/coverage-87%25-2ea44f">
 </p>
 
@@ -40,7 +40,7 @@ memTREE borrows the best *permissively-licensed* parts of both (see [NOTICE](NOT
 - 🕰️ **Bi-temporal memory** — facts carry `valid_from` / `invalid_at`. A contradiction invalidates the old fact and adds the new one; **nothing is ever deleted**. Ask "what did I believe *as of* last March".
 - 🧭 **Zero-LLM retrieval with grounded refusal** — hybrid vector + keyword search, calibrated threshold. If nothing is relevant enough, it answers `(no memory)` instead of hallucinating.
 - 🔌 **Cross-LLM / cross-IDE** — one MCP server + CLI. Claude writes it, Codex reads it, your terminal sees the same store.
-- 🛡️ **Secrets never persisted** — API keys, tokens, private keys, and credentialed URLs are redacted before write *and* before any LLM sees them.
+- 🛡️ **Secrets never persisted** — API keys, tokens, private keys, and credentialed URLs are redacted before write *and* before any LLM sees them. Names and emails stay (they are memory, not secrets).
 - 🧩 **Stdlib-first core** — zero runtime dependencies; real models (bge-m3, reranker, Ollama) are opt-in extras.
 
 ---
@@ -94,7 +94,7 @@ flowchart TB
 flowchart LR
     subgraph surfaces [Surfaces]
         cli["CLI<br/>memtree …"]
-        mcp["MCP server<br/>stdio JSON-RPC · 9 tools"]
+        mcp["MCP server<br/>stdio JSON-RPC · 11 tools"]
     end
 
     core["Core facade<br/>one instance = one project"]
@@ -209,7 +209,7 @@ Each project is a standalone `.db` with these tables + an FTS5 index. One `(mode
 | Layer | Choice | Why |
 |---|---|---|
 | Language / tooling | **Python 3.12+**, [`uv`](https://github.com/astral-sh/uv) | fast, reproducible; **zero runtime deps** in the core |
-| Store | **SQLite + FTS5** (optional `sqlite-vec`) | one file per project = physical isolation + trivial backup; exact cosine in pure Python when `sqlite-vec` is absent |
+| Store | **SQLite + FTS5** | one file per project = physical isolation + trivial backup; v0.1 exact cosine in pure Python. sqlite-vec ANN is **not in v0.1** |
 | Embeddings | **BAAI/bge-m3** (FlagEmbedding) · bge-small (fastembed) · nomic (Ollama) · offline stub | profile-driven; missing backend falls back to the stub with a warning |
 | Reranking | **bge-reranker-v2-m3** cross-encoder | precision on the shortlist; degrades gracefully if unavailable |
 | Knowledge graph | bi-temporal edges over SQLite | supersede, as-of, timeline |
@@ -230,7 +230,7 @@ add · search · get · forget · reconcile · fact · recall · timeline · sta
 
 **MCP tools** (each opens only its project's DB):
 
-`memory_add` · `memory_search` · `memory_get` · `memory_forget` · `memory_reconcile` · `memory_fact` · `memory_recall` · `memory_timeline` · `memory_stats`
+`memory_add` · `memory_search` · `memory_get` · `memory_forget` · `memory_reconcile` · `memory_fact` · `memory_recall` · `memory_timeline` · `memory_stats` · `memory_checkpoint` · `memory_reembed`
 
 See **[SETUP.md](SETUP.md)** for wiring memTREE into Claude Desktop, Codex, Cursor, VS Code, and Antigravity, and a drop-in [`templates/memory-policy.md`](templates/memory-policy.md) that makes any agent recall + record automatically.
 
@@ -243,8 +243,14 @@ See **[SETUP.md](SETUP.md)** for wiring memTREE into Claude Desktop, Codex, Curs
 | `MEMTREE_HOME` | `~/.memtree` | where per-project DBs live |
 | `MEMTREE_PROFILE` | `accuracy-max` | `accuracy-max` (bge-m3 + rerank) or `lean` (bge-small, no rerank) |
 | `MEMTREE_EMBED` | *(profile)* | force `bge-m3` / `bge-small` / `nomic` / `stub` |
+| `MEMTREE_LLM` | *(unset)* | optional consolidation provider (`ollama`, `anthropic`, `openai`, …). Unset = retrieval-only |
+| `MEMTREE_RERANK` | *(profile)* | `off`/`0`/`none` disables; `stub` forces the offline stub |
+| `MEMTREE_STRICT_EMBED` | *(unset)* | `1` = hard-fail if the requested embedder is missing (air-gap default). Unset = fall back to stub + warning |
 | `MEMTREE_THRESHOLD` | `0.30` (accuracy-max) | grounding cutoff — raise to refuse more, lower to answer more |
-| `MEMTREE_ALLOW_HOSTS` | *(none)* | explicitly allow a non-local embed/LLM endpoint (off by default) |
+| `MEMTREE_ALLOW_HOSTS` | *(none)* | comma/whitespace list of non-local embed/LLM hostnames (fail-closed without it) |
+| `MEMTREE_PROJECTS` | *(unset)* | comma-separated project allowlist. **If set**, unknown `project` is rejected. Unset = single trusted operator (stdio MCP can open any valid project under `MEMTREE_HOME`) |
+| `MEMTREE_LLM_ENDPOINT` | *(unset)* | alias for the LLM base URL (hooks + Python) |
+| `MEMTREE_EMBED_URL` | *(unset)* | alias for the Ollama/embed base URL (hooks + Python) |
 
 ---
 

@@ -9,6 +9,8 @@ from typing import Optional
 
 from .core import MemTree
 from .errors import MemTreeError
+from .factory import make_embedder, make_llm, make_reranker
+from .redact import scrub
 
 _NUMERIC_ARGS = ("at", "threshold")  # must be real numbers before they touch SQL/formatting
 
@@ -32,7 +34,7 @@ TOOLS = [
         ["query"],
     ),
     ("memory_get", "Get a memory by id", {"id": _STR}, ["id"]),
-    ("memory_forget", "Invalidate a memory (soft, supersede)", {"id": _STR}, ["id"]),
+    ("memory_forget", "Invalidate a memory by id, or all facts for a predicate", {"id": _STR, "predicate": _STR}, []),
     (
         "memory_reconcile",
         "Reconcile an observation into facts (optional LLM)",
@@ -58,6 +60,18 @@ TOOLS = [
         ["subject"],
     ),
     ("memory_stats", "Project memory stats", {}, []),
+    (
+        "memory_checkpoint",
+        "Fold WAL into the main .db (run before copying the file)",
+        {},
+        [],
+    ),
+    (
+        "memory_reembed",
+        "Re-embed all memories with the currently configured embedder",
+        {},
+        [],
+    ),
 ]
 
 _FACT_KEYS = ("subject", "predicate", "object", "valid_from", "invalid_at")
@@ -104,6 +118,8 @@ def _coerce_numeric_args(args: dict) -> dict:
             out["k"] = int(out["k"])
         except (TypeError, ValueError):
             raise MemTreeError(f"'k' must be an integer, got {out['k']!r}") from None
+        if out["k"] <= 0:
+            raise MemTreeError(f"k must be a positive integer, got {out['k']}")
     return out
 
 
@@ -116,8 +132,6 @@ def _shared() -> dict:
     project); only the per-project DB is opened per call. Without this, a heavy
     backend like bge-m3 would reload ~GBs of weights on every single tool call."""
     if not _SHARED:
-        from .factory import make_embedder, make_llm, make_reranker
-
         _SHARED["embedder"] = make_embedder()
         _SHARED["llm"] = make_llm()
         _SHARED["reranker"] = make_reranker()
@@ -144,7 +158,7 @@ def _call(name: str, args: dict) -> dict:
         if name == "memory_search":
             res = mt.search(
                 args.get("query", ""),
-                k=args.get("k") or 8,
+                k=8 if args.get("k") is None else args["k"],
                 tier=args.get("tier"),
                 at=args.get("at"),
                 threshold=args.get("threshold"),
@@ -156,7 +170,15 @@ def _call(name: str, args: dict) -> dict:
             r = mt.get(args.get("id", ""))
             return _text(r.text if r else "(not found)")
         if name == "memory_forget":
-            return _text("invalidated" if mt.forget(args.get("id", "")) else "(not found)")
+            pred = args.get("predicate")
+            mid = args.get("id")
+            if pred:
+                ok = mt.forget(predicate=pred)
+            elif mid:
+                ok = mt.forget(mid)
+            else:
+                return _text("error: 'id' or 'predicate' is required", is_error=True)
+            return _text("invalidated" if ok else "(not found or already invalid)")
         if name == "memory_reconcile":
             ids = mt.reconcile(args.get("observation", ""))
             return _text(f"reconciled {len(ids)}")
@@ -168,7 +190,10 @@ def _call(name: str, args: dict) -> dict:
                 at=args.get("at"),
                 source=args.get("source"),
             )
-            return _text(f"{args.get('subject')} {args.get('predicate')} -> {args.get('object')}")
+            return _text(
+                f"{scrub(args.get('subject', ''))} {scrub(args.get('predicate', ''))} "
+                f"-> {scrub(args.get('object', ''))}"
+            )
         if name == "memory_recall":
             facts = mt.recall_facts(
                 subject=args.get("subject"), predicate=args.get("predicate"), at=args.get("at")
@@ -179,6 +204,12 @@ def _call(name: str, args: dict) -> dict:
             return _text(json.dumps([{k: f[k] for k in _FACT_KEYS} for f in rows]))
         if name == "memory_stats":
             return _text(json.dumps(mt.stats()))
+        if name == "memory_checkpoint":
+            mt.checkpoint()
+            return _text(f"checkpointed: {mt.stats()['db']}")
+        if name == "memory_reembed":
+            n = mt.reembed()
+            return _text(f"re-embedded {n} memories -> {mt.stats()['embedder']}")
         return _text(f"unknown tool {name}", is_error=True)
     finally:
         mt.close()

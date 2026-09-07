@@ -18,16 +18,22 @@ def test_endpoint_is_local_classifier():
     assert _endpoint_is_local("http://10.0.0.5") is True
     assert _endpoint_is_local("http://192.168.1.9") is True
     assert _endpoint_is_local("http://100.100.1.1") is True  # tailscale CGNAT
-    assert _endpoint_is_local("http://host.local") is True
+    assert _endpoint_is_local("http://host.local") is False  # *.local not trusted without resolve
+    assert _endpoint_is_local("http://169.254.169.254") is False  # IMDS
     assert _endpoint_is_local("https://api.openai.com/v1") is False
     assert _endpoint_is_local("http://8.8.8.8") is False
 
 
-def test_provider_dispatch_and_external_flag():
+def test_provider_dispatch_and_external_flag(monkeypatch):
     assert isinstance(get_provider("ollama:llama3.1"), OllamaProvider)
     assert get_provider("ollama").is_external is False  # localhost
+    monkeypatch.delenv("MEMTREE_ALLOW_HOSTS", raising=False)
+    with pytest.raises(MemTreeError):
+        get_provider("deepseek")
+    monkeypatch.setenv("MEMTREE_ALLOW_HOSTS", "api.deepseek.com")
     ds = get_provider("deepseek")
     assert isinstance(ds, OpenAICompatProvider) and ds.is_external is True
+    monkeypatch.setenv("MEMTREE_ALLOW_HOSTS", "api.anthropic.com")
     assert isinstance(get_provider("claude"), AnthropicProvider)
 
 

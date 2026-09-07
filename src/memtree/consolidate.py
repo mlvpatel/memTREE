@@ -38,6 +38,7 @@ def consolidate(
     llm: Optional[LLM] = None,
     source: Optional[str] = None,
     at: Optional[float] = None,
+    entities: Optional[list] = None,
 ) -> list[str]:
     if not infer or llm is None:
         v = embedder.embed([text])[0]
@@ -51,6 +52,7 @@ def consolidate(
                 source=source,
                 valid_from=at,
                 ts=at,
+                entities=entities,
             )
         ]
 
@@ -82,6 +84,7 @@ def consolidate(
             source=source,
             valid_from=at,
             ts=at,
+            entities=entities,
         )
         if f.get("subject") and f.get("predicate") and f.get("object"):
             # The raw memory row above is ALREADY committed (verbatim storage must

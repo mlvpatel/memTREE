@@ -6,7 +6,7 @@ per project under `~/.memtree/`.
 ## 1. Install
 
 ```bash
-cd ~/Downloads/memTREE
+cd ~/.mahtools/memTREE          # example local path; clone is memTHREE, product is memTREE
 uv sync                 # core only (stub embedder — offline, keyword-ish)
 uv sync --extra flag    # accuracy-max: bge-m3 + bge-reranker-v2-m3 (real semantics)  ← recommended
 # alternatives:
@@ -17,7 +17,8 @@ uv sync --extra flag    # accuracy-max: bge-m3 + bge-reranker-v2-m3 (real semant
 Profiles (env `MEMTREE_PROFILE`): `accuracy-max` (default; bge-m3 + rerank) or `lean`
 (bge-small, rerank off). Override the model directly with `MEMTREE_EMBED=bge-m3|bge-small|nomic|stub`.
 A missing backend falls back to the offline stub with a warning (set `MEMTREE_STRICT_EMBED=1`
-to hard-fail instead).
+to hard-fail instead — use this on air-gapped machines). HuggingFace backends set
+`HF_HUB_DISABLE_TELEMETRY=1` if unset, and warn that weights may download unless cached.
 
 > **One DB, one embedder.** A project's DB locks to the `(model, dim)` it was first written
 > with. If you started on `stub` and switch to `bge-m3`, run `memtree reembed --project X`
@@ -26,7 +27,7 @@ to hard-fail instead).
 ## 2. CLI quick reference
 
 ```bash
-BIN=~/Downloads/memTREE/.venv/bin/memtree     # or `uv run --directory ~/Downloads/memTREE memtree`
+BIN=~/.mahtools/memTREE/.venv/bin/memtree     # or `uv run --directory ~/.mahtools/memTREE memtree`
 
 $BIN add     --project myapp "I decided to use Postgres for the billing service" --source adr
 $BIN search  --project myapp "what database did we pick for billing"
@@ -91,7 +92,12 @@ and `mcpServers` shapes; if Antigravity doesn't pick it up, add the server via i
 MCP/plugins settings using the same `command` + `args` as above.
 
 Tools exposed: `memory_add`, `memory_search`, `memory_get`, `memory_forget`,
-`memory_reconcile`, `memory_fact`, `memory_recall`, `memory_timeline`, `memory_stats`.
+`memory_reconcile`, `memory_fact`, `memory_recall`, `memory_timeline`, `memory_stats`,
+`memory_checkpoint`, `memory_reembed`.
+
+**Confused-deputy note:** stdio MCP can open any project under `MEMTREE_HOME` unless
+you set `MEMTREE_PROJECTS` (comma-separated allowlist). If that env is set, unknown
+`project` arguments are rejected. Unset keeps the single-trusted-operator model.
 
 ## 3b. Make agents use it automatically
 
@@ -117,12 +123,12 @@ local and are git-ignored on purpose — never push them.
 
 One-time:
 1. Add your SSH key to GitHub → https://github.com/settings/ssh/new (paste `~/.ssh/id_ed25519.pub`).
-2. Create an empty **private** repo named `memTREE` (no README/license) → https://github.com/new
-3. Push:
+2. The canonical remote is the **private** repo **memTHREE** (product/CLI name remains **memTREE**).
+3. Clone / push:
    ```bash
-   cd ~/Downloads/memTREE
-   git remote add origin git@github.com:<YOUR_GH_USERNAME>/memTREE.git
-   git push -u origin main
+   git clone git@github.com:mlvpatel/memTHREE.git ~/.mahtools/memTREE
+   cd ~/.mahtools/memTREE
+   git push -u origin main   # if you already have a local tree
    ```
 
 On another machine: `git clone … && cd memTREE && uv sync --extra flag` — then wire MCP as above.

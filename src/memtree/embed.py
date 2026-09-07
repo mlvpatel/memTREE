@@ -13,13 +13,12 @@ import json
 import math
 import os
 import sys
-import urllib.parse
 import urllib.request
 from typing import Optional, Protocol
 
 from .errors import MemTreeError
 from .lexical import content_tokens
-from .netutil import endpoint_is_local as _endpoint_is_local
+from .netutil import assert_endpoint_allowed, urlopen_guarded
 
 
 class Embedder(Protocol):
@@ -57,21 +56,14 @@ class OllamaEmbedder:
 
     def __init__(self, model: str = "nomic-embed-text", url: Optional[str] = None):
         self.model = model
-        self.url = (url or os.environ.get("OLLAMA_URL", "http://localhost:11434")).rstrip("/")
+        self.url = (
+            url
+            or os.environ.get("MEMTREE_EMBED_URL")
+            or os.environ.get("OLLAMA_URL")
+            or "http://localhost:11434"
+        ).rstrip("/")
         self.dim = 0  # set after first embed
-        if not _endpoint_is_local(self.url):
-            host = urllib.parse.urlparse(self.url).hostname or ""
-            allowed = os.environ.get("MEMTREE_ALLOW_HOSTS", "").split()
-            if host not in allowed:
-                raise MemTreeError(
-                    f"embedding endpoint {self.url!r} is not local — memory text would leave "
-                    f'this machine. Opt in explicitly: MEMTREE_ALLOW_HOSTS="{host}"'
-                )
-            print(
-                f"memTREE: WARNING — external embedding endpoint {self.url}; "
-                "memory text leaves this machine.",
-                file=sys.stderr,
-            )
+        assert_endpoint_allowed(self.url, purpose="embedding")
 
     def embed(self, texts: list[str]) -> list[list[float]]:
         out: list[list[float]] = []
@@ -80,7 +72,7 @@ class OllamaEmbedder:
             req = urllib.request.Request(
                 self.url + "/api/embed", data=body, headers={"Content-Type": "application/json"}
             )
-            with urllib.request.urlopen(req, timeout=60) as resp:
+            with urlopen_guarded(req, timeout=60) as resp:
                 data = json.loads(resp.read().decode())
             vec = data["embeddings"][0] if "embeddings" in data else data["embedding"]
             self.dim = len(vec)
@@ -88,8 +80,19 @@ class OllamaEmbedder:
         return out
 
 
+def prepare_local_hf(model: str) -> None:
+    """Silence HF telemetry (if unset) and warn that weights may download."""
+    os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
+    print(
+        f"memTREE: loading {model} (HuggingFace may download weights unless an "
+        "offline cache exists). Air-gap default: MEMTREE_STRICT_EMBED=1.",
+        file=sys.stderr,
+    )
+
+
 class _FastEmbedEmbedder:  # pragma: no cover - optional heavy backend
     def __init__(self, model: str = "BAAI/bge-small-en-v1.5"):
+        prepare_local_hf(model)
         from fastembed import TextEmbedding
 
         self._m = TextEmbedding(model_name=model)
@@ -105,6 +108,7 @@ class _FastEmbedEmbedder:  # pragma: no cover - optional heavy backend
 
 class _FlagEmbedEmbedder:  # pragma: no cover - optional heavy backend
     def __init__(self, model: str = "BAAI/bge-m3"):
+        prepare_local_hf(model)
         import torch
         from FlagEmbedding import BGEM3FlagModel
 

@@ -17,11 +17,11 @@ Legend for **Enforced by**: `T:` pytest · `H:` hook · `mypy` · `CI:` pipeline
 ## B. Privacy & egress
 | # | Invariant | Enforced by |
 |---|-----------|-------------|
-| P1 | **Local-first**: no outbound network by default. External endpoints only when explicitly configured. | `code` `_endpoint_is_local` · `H:no-cloud-egress.sh` · `T:test_socket_egress` |
+| P1 | **Local-first**: no outbound network by default. External endpoints only when `MEMTREE_ALLOW_HOSTS` lists the host (fail-closed). | `code` `assert_endpoint_allowed` · `H:no-cloud-egress.sh` · `T:test_socket_egress` |
 | P2 | **No telemetry, ever** — no analytics, phone-home, or usage beacons. | `CI:` import-grep · no telemetry deps |
-| P3 | Dependencies are **permissive-license only** (MIT/BSD/Apache-2.0/PSF/ISC). | `CI:` `pip-licenses` allowlist |
-| P4 | Warn **before** any memory leaves the machine (configured external LLM/embedder). | `code` `LLMProvider.is_external` + gateway warning |
-| P5 | **Never persist secrets/PII**; redact before write. | `H:block-sensitive-writes.sh` + runtime redactor in `add()` |
+| P3 | Dependencies are **permissive-license only** (MIT/BSD/Apache-2.0/PSF/ISC). Optional extras (torch/NVIDIA) are not P3-clean and are not required for core CI. | `CI:` `pip-licenses` allowlist (core) |
+| P4 | Warn **and refuse** unless allowlisted before any memory leaves the machine (external LLM/embedder). Allowlisted hosts still warn. | `code` `assert_endpoint_allowed` |
+| P5 | **Never persist secrets** (API keys, tokens, private keys). Names/emails are **not** redacted — they are legitimate memory. | `H:block-sensitive-writes.sh` + runtime redactor in `add()` / `set_fact` / search |
 
 ## C. Temporal integrity
 | # | Invariant | Enforced by |
@@ -46,7 +46,7 @@ Legend for **Enforced by**: `T:` pytest · `H:` hook · `mypy` · `CI:` pipeline
 | S1 | **One `(model, dim)` per DB**; a mismatched embedder is rejected. | `code` `ensure_identity` · `T:test_store` dim mismatch |
 | S2 | **All SQL parameterized** — no string-interpolated values. | `T:test_sql_parameterized` + review |
 | S3 | Embeddings stored as **float32 BLOB** with explicit `dim`; decode is exact round-trip. | `code` `_encode/_decode` · `T:test_store` |
-| S4 | Schema is **versioned** (`meta.schema_version`); migrations are additive-only. | `code` `SCHEMA_VERSION` · `apply_schema` |
+| S4 | Schema is **versioned** (`meta.schema_version`); migrations are additive-only; newer/older without a step is refused. | `code` `SCHEMA_VERSION` · `apply_schema` · `T:test_schema_refuses_newer` |
 
 ## F. Process & provenance
 | # | Invariant | Enforced by |

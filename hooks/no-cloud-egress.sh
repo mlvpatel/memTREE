@@ -2,10 +2,10 @@
 # PreToolUse(Bash): enforce memTREE's local-first invariant on shell egress.
 #
 # This mirrors `memtree.llm._endpoint_is_local` rather than denying by hostname:
-#   ALLOW  loopback / RFC1918 / link-local / CGNAT (Tailscale 100.64.0.0/10) / *.local
+#   ALLOW  loopback / RFC1918 / Tailscale CGNAT (100.64.0.0/10)
 #          + any host in the configured allowlist (MEMTREE_ALLOW_HOSTS, and the hosts of
 #            MEMTREE_LLM_ENDPOINT / OLLAMA_URL / MEMTREE_EMBED_URL).
-#   BLOCK  outbound http(s) to any other host.
+#   BLOCK  outbound http(s) to any other host (including IMDS 169.254.169.254 and *.local).
 #
 # The authoritative guard is the runtime (_endpoint_is_local + test_socket_egress);
 # this hook is defense-in-depth for obvious `curl`/`wget`-style commands. It never
@@ -27,9 +27,7 @@ is_local_host() {
     localhost|127.*|0.0.0.0|::1|"[::1]")                       return 0 ;;
     10.*|192.168.*)                                            return 0 ;;
     172.1[6-9].*|172.2[0-9].*|172.3[0-1].*)                    return 0 ;;  # 172.16/12
-    169.254.*)                                                 return 0 ;;  # link-local
     100.6[4-9].*|100.[7-9][0-9].*|100.1[0-1][0-9].*|100.12[0-7].*) return 0 ;;  # 100.64/10
-    *.local)                                                   return 0 ;;  # mDNS
   esac
   return 1
 }

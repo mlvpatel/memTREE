@@ -4,7 +4,7 @@ Claude reads this before delegating, to keep multi-agent sessions coordinated an
 
 | Agent | Owns | Hands off to |
 |---|---|---|
-| **storage-engineer** | sqlite-vec schema, per-project DB lifecycle, backends (sqlite-vec→LanceDB→qdrant/pgvector), backup | retrieval-engineer |
+| **storage-engineer** | SQLite+FTS5 schema, per-project DB lifecycle, backup. LanceDB/qdrant **not in v0.1**. | retrieval-engineer |
 | **retrieval-engineer** | hybrid vector+FTS5, temporal-KG boost, reconciliation, TOON serialization | mcp-engineer |
 | **mcp-engineer** | MCP server + CLI, the SDK-free multi-LLM gateway, embedding client (Ollama/fastembed) | test-writer |
 | **security-reviewer** | no-egress / no-telemetry enforcement, PII redaction, license hygiene — **gate before merge** | (veto → back to owner) |

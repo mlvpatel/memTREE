@@ -7,6 +7,7 @@ from __future__ import annotations
 import re
 from typing import List
 
+from .embed import prepare_local_hf
 from .store import Record
 
 
@@ -32,6 +33,7 @@ class FlagReranker:  # pragma: no cover - heavy/optional
     name = "bge-reranker-v2-m3"
 
     def __init__(self) -> None:
+        prepare_local_hf("BAAI/bge-reranker-v2-m3")
         import torch
         from FlagEmbedding import FlagReranker as _FR
 
@@ -52,7 +54,7 @@ class FlagReranker:  # pragma: no cover - heavy/optional
             return records
         if not isinstance(scores, list):
             scores = [scores]
-        ranked = sorted(zip(records, scores), key=lambda x: x[1], reverse=True)
+        ranked = sorted(zip(records, scores), key=lambda x: (x[1], x[0].id), reverse=True)
         return [r for r, _ in ranked]
 
 

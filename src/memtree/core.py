@@ -3,14 +3,17 @@ consolidation + reranker + serialization. Every instance is one project (one DB)
 
 from __future__ import annotations
 
+import os
 import sys
 from typing import Optional
 
+from .config import get_profile
 from .consolidate import consolidate
 from .errors import MemTreeError
 from .factory import make_embedder, make_llm, make_reranker
 from .kg import KnowledgeGraph, kg_boost_fn
-from .redact import redact
+from .llm import as_callable
+from .redact import redact, scrub_warn
 from .retrieve import RetrievalResult, search
 from .serialize import serialize
 from .store import TIERS, Record, Store
@@ -33,16 +36,16 @@ class MemTree:
         source: Optional[str] = None,
         infer: bool = False,
         at: Optional[float] = None,
+        entities: Optional[list] = None,
     ) -> list[str]:
         if tier not in TIERS:
             raise MemTreeError(f"invalid tier {tier!r}; expected one of {TIERS}")
         text, secrets = redact(text)  # P5: scrub credentials before persist AND before any LLM
         if secrets:
             print(f"memTREE: redacted {len(secrets)} secret(s) before storing", file=sys.stderr)
+        source = scrub_warn(source, label="source")
         llm_cb = None
         if infer and self._llm is not None:
-            from .llm import as_callable
-
             llm_cb = as_callable(self._llm)
         return consolidate(
             self.store,
@@ -54,6 +57,7 @@ class MemTree:
             llm=llm_cb,
             source=source,
             at=at,
+            entities=entities,
         )
 
     def search(
@@ -80,7 +84,11 @@ class MemTree:
     def get(self, mid: str) -> Optional[Record]:
         return self.store.get(mid)
 
-    def forget(self, mid: str) -> bool:
+    def forget(self, mid: Optional[str] = None, *, predicate: Optional[str] = None) -> bool:
+        if predicate:
+            return self.kg.invalidate_predicate(predicate) > 0
+        if not mid:
+            raise MemTreeError("forget requires an id or predicate")
         return self.store.invalidate(mid)
 
     def reconcile(
@@ -99,6 +107,10 @@ class MemTree:
         source: Optional[str] = None,
     ) -> None:
         """Assert subject-predicate-object, superseding any prior value (keep both)."""
+        subject = scrub_warn(subject, label="subject") or ""
+        predicate = scrub_warn(predicate, label="predicate") or ""
+        obj = scrub_warn(obj, label="object") or ""
+        source = scrub_warn(source, label="source")
         self.kg.set_fact(subject, predicate, obj, at=at, source_id=source)
 
     def recall_facts(
@@ -133,6 +145,8 @@ class MemTree:
             "c"
         ]
         edges = con.execute("SELECT COUNT(*) c FROM edges").fetchone()["c"]
+        requested = os.environ.get("MEMTREE_EMBED") or get_profile().embedder
+        runtime = getattr(self.embedder, "model", None)
         return {
             "project": self.project,
             "total": self.store.count(),
@@ -140,6 +154,9 @@ class MemTree:
             "by_tier": by_tier,
             "edges": edges,
             "embedder": self.store.embedder_identity(),
+            "embedder_requested": requested,
+            "embedder_runtime": runtime,
+            "embedder_stub": runtime == "stub",
             "db": str(self.store.path),
         }
 

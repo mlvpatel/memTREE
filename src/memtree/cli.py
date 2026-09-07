@@ -12,6 +12,7 @@ from typing import Optional
 
 from .core import MemTree
 from .errors import MemTreeError
+from .redact import scrub
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -34,13 +35,15 @@ def _build_parser() -> argparse.ArgumentParser:
     s.add_argument("--k", type=int, default=8)
     s.add_argument("--tier")
     s.add_argument("--at", type=float, help="as-of query: only facts valid at this time")
+    s.add_argument("--threshold", type=float, help="grounding cutoff (default: profile)")
     s.add_argument("--toon", action="store_true")
     g = sub.add_parser("get")
     with_project(g)
     g.add_argument("id")
     fo = sub.add_parser("forget")
     with_project(fo)
-    fo.add_argument("id")
+    fo.add_argument("id", nargs="?", help="memory id to invalidate")
+    fo.add_argument("--predicate", help="invalidate all KG facts with this predicate")
     rc = sub.add_parser("reconcile")
     with_project(rc)
     rc.add_argument("observation")
@@ -107,24 +110,37 @@ def main(argv: Optional[list[str]] = None) -> int:
                 )
             )
         elif args.cmd == "search":
-            res = mt.search(args.query, k=args.k, tier=args.tier, at=args.at)
+            if args.k is not None and args.k <= 0:
+                raise MemTreeError(f"k must be a positive integer, got {args.k}")
+            res = mt.search(
+                args.query, k=args.k, tier=args.tier, at=args.at, threshold=args.threshold
+            )
             if res.refused:
                 print("(no memory) " + (res.reason or ""))
             elif args.toon:
                 print(mt.serialize(res.records))
             else:
-                print("\n".join(f"[{r.score:.3f}] {r.text}" for r in res.records))
+                for r in res.records:
+                    src = r.source or ""
+                    print(f"[{r.score:.3f}] {r.text}")
+                    print(f"  id={r.id} source={src} valid_from={r.valid_from:.0f}")
         elif args.cmd == "get":
-            r = mt.get(args.id)
-            print(r.text if r else "(not found)")
+            got = mt.get(args.id)
+            print(got.text if got else "(not found)")
         elif args.cmd == "forget":
-            print("invalidated" if mt.forget(args.id) else "(not found or already invalid)")
+            if args.predicate:
+                ok = mt.forget(predicate=args.predicate)
+            elif args.id:
+                ok = mt.forget(args.id)
+            else:
+                raise MemTreeError("forget requires an id or --predicate")
+            print("invalidated" if ok else "(not found or already invalid)")
         elif args.cmd == "reconcile":
             ids = mt.reconcile(args.observation)
             print("\n".join(ids) if ids else "(no facts / no llm)")
         elif args.cmd == "fact":
             mt.set_fact(args.subject, args.predicate, args.obj, at=args.at, source=args.source)
-            print(f"{args.subject} {args.predicate} -> {args.obj}")
+            print(f"{scrub(args.subject)} {scrub(args.predicate)} -> {scrub(args.obj)}")
         elif args.cmd == "recall":
             facts = mt.recall_facts(subject=args.subject, predicate=args.predicate, at=args.at)
             print(
