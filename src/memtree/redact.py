@@ -23,13 +23,28 @@ _PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("github_token", re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}\b")),
     ("github_pat", re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b")),
     ("slack_token", re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b")),
+    ("hf_token", re.compile(r"\bhf_[A-Za-z0-9]{20,}\b")),
+    # header.payload.signature — a JWT carries its own credentials
+    ("jwt", re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}")),
     ("bearer", re.compile(r"\b([Bb]earer)\s+[A-Za-z0-9._\-]{16,}")),
+    ("basic_auth", re.compile(r"\b([Bb]asic)\s+[A-Za-z0-9+/=]{16,}")),
 ]
-# key=value / key: "value" / "key": "value" secrets. The separator group tolerates
-# a closing quote after the key so JSON-style `"password": "…"` is caught, not just
-# bare `password=…`.
+# key=value / key: "value" / "key": "value" secrets. The key may carry an
+# identifier prefix or suffix (AWS_SECRET_ACCESS_KEY, DB_PASSWORD, MY_APP_TOKEN,
+# client_secret) — an underscore is a word character, so a plain \b missed every
+# one of those. The separator group tolerates a closing quote after the key so
+# JSON-style `"password": "…"` is caught too.
 _KV = re.compile(
-    r"(?i)\b(password|passwd|pwd|secret|api[_-]?key|access[_-]?key|token)([\"']?\s*[:=]\s*)(['\"]?)([^\s'\"]{4,})(\3)"
+    r"(?i)(?<![A-Za-z0-9_])"
+    r"((?:[A-Za-z0-9]+[_-])*"
+    r"(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?key|token|credentials?)"
+    r"(?:[_-][A-Za-z0-9]+)*)"
+    r"([\"']?\s*[:=]\s*)(['\"]?)([^\s'\"]{4,})(\3)"
+)
+# "my password is hunter2" — prose, no separator. Requires an explicit is/was so
+# "rotate the password policy" stays untouched.
+_PROSE_SECRET = re.compile(
+    r"(?i)\b(password|passphrase|api\s?key|secret|token)(\s+(?:is|was)\s+)(\S{6,})"
 )
 # scheme://user:password@host  ->  mask the password
 _URL_CRED = re.compile(r"\b([a-z][a-z0-9+.\-]*://[^:/\s]+:)([^@/\s]+)(@)")
@@ -46,8 +61,8 @@ def redact(text: str) -> tuple[str, list[str]]:
 
         def repl(m: re.Match[str], _kind: str = kind) -> str:
             found.append(_kind)
-            if _kind == "bearer":
-                return f"{m.group(1)} {_MASK}"
+            if _kind in ("bearer", "basic_auth"):
+                return f"{m.group(1)} {_MASK}"  # keep the scheme, mask the credential
             return _MASK
 
         out = pat.sub(repl, out)
@@ -57,6 +72,12 @@ def redact(text: str) -> tuple[str, list[str]]:
         return f"{m.group(1)}{m.group(2)}{m.group(3)}{_MASK}{m.group(5)}"
 
     out = _KV.sub(kv_repl, out)
+
+    def prose_repl(m: re.Match[str]) -> str:
+        found.append("prose_secret")
+        return f"{m.group(1)}{m.group(2)}{_MASK}"
+
+    out = _PROSE_SECRET.sub(prose_repl, out)
 
     def url_repl(m: re.Match[str]) -> str:
         found.append("url_credential")
