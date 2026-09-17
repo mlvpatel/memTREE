@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import os
 import re
+import stat
+import sys
 from pathlib import Path
 from typing import Optional
 
@@ -30,14 +32,41 @@ def validate_project(project: str) -> str:
         raise ProjectNameError(f"invalid project name: {project!r}")
     allow = allowed_projects()
     if allow is not None and project not in allow:
-        raise CrossProjectAccessError(
-            f"project {project!r} is not in MEMTREE_PROJECTS allowlist"
-        )
+        raise CrossProjectAccessError(f"project {project!r} is not in MEMTREE_PROJECTS allowlist")
     return project
+
+
+DIR_MODE = 0o700  # only the owner may even traverse into the memory store
+DB_MODE = 0o600
+
+
+def _restrict(path: Path, mode: int) -> None:
+    """Tighten permissions if they are looser than `mode`.
+
+    Warns instead of raising: a network share or a mounted volume can refuse
+    chmod, and refusing to open the db there would be worse than the warning.
+    """
+    try:
+        if stat.S_IMODE(path.stat().st_mode) & ~mode:
+            path.chmod(mode)
+    except OSError as e:
+        print(
+            f"memTREE: WARNING — could not restrict {path} to {oct(mode)} ({e}); "
+            "other users on this machine may be able to read stored memories.",
+            file=sys.stderr,
+        )
+
+
+def restrict_db_files(path: Path) -> None:
+    """0600 on the db and its WAL sidecars — `-wal` holds committed rows too."""
+    for p in (path, Path(f"{path}-wal"), Path(f"{path}-shm")):
+        if p.exists():
+            _restrict(p, DB_MODE)
 
 
 def project_db_path(project: str) -> Path:
     validate_project(project)
     d = home_dir()
     d.mkdir(parents=True, exist_ok=True)
+    _restrict(d, DIR_MODE)
     return d / f"{project}.db"

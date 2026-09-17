@@ -22,7 +22,7 @@ from typing import Optional
 
 from .errors import DimensionMismatchError, EmbedderIdentityMismatchError
 from .lexical import fts_match_query
-from .project import project_db_path
+from .project import project_db_path, restrict_db_files
 from .schema import apply_schema, immediate
 from .validate import validate_at
 
@@ -128,6 +128,7 @@ class Store:
         # WAL: readers don't block the writer (concurrent CLI + MCP host on one db)
         _enable_wal(self.con)
         apply_schema(self.con)
+        restrict_db_files(self.path)  # memories are private to this user
 
     def checkpoint(self) -> None:
         """Fold the WAL back into the main .db file. WAL mode means recent writes
