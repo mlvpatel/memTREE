@@ -33,6 +33,21 @@ and any LLM can use it.
 - **Conventional commits**, atomic. Branch off main for features.
 - Keep deps minimal; prefer stdlib. New heavy dep → justify in memory/decisions.md.
 
+## Working rules
+Adapted from [multica-ai/andrej-karpathy-skills](https://github.com/multica-ai/andrej-karpathy-skills) (based on Andrej Karpathy's notes on LLM coding mistakes).
+Precedence on conflict: rules/RULES.md → this file → ponytail plugin → global ~/.claude rules.
+
+1. **Think first.** State assumptions before coding. Unclear request → ask one precise question.
+   Asked for a recommendation → give one decision with reasons, not a list of options.
+2. **Simplicity** is handled by the ponytail plugin. Never remove validation, redaction,
+   transactions, or network checks just to save lines.
+3. **Small, focused changes.** Every changed line must come from the request; match existing style.
+   Point out unrelated problems instead of fixing them; only remove code your change made unused.
+4. **Verify against a goal.** Bug → failing test first. Feature → tests for the new behavior.
+   Refactor → tests pass before and after. Done = `uv run pytest`, `uv run ruff check src tests`,
+   and `uv run mypy src` all pass.
+5. **Decisions** go in memory/decisions.md; no separate PRD/architecture/task-list files per feature.
+
 ## Project map
 `rules/` on-demand rule modules · `commands/` slash commands · `skills/` auto-triggered how-tos ·
 `agents/` isolated-context subagents · `hooks/` deterministic enforcement · `memory/` cross-session context ·
