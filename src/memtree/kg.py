@@ -21,6 +21,7 @@ from typing import Callable, Optional
 
 from .errors import MemTreeError
 from .schema import immediate
+from .validate import validate_at
 
 
 def _toks(s: str) -> set[str]:
@@ -56,6 +57,7 @@ class KnowledgeGraph:
     ) -> bool:
         """Insert an edge. Returns False (and changes nothing) if the exact
         (subject,predicate,object,valid_from) already exists — never resurrects."""
+        valid_from = validate_at(valid_from, field="valid_from")
         vf = time.time() if valid_from is None else valid_from
         with immediate(self.con):
             return self._insert_edge(subject, predicate, obj, vf, confidence, source_id)
@@ -108,12 +110,14 @@ class KnowledgeGraph:
     def invalidate(
         self, subject: str, predicate: str, obj: Optional[str] = None, *, at: Optional[float] = None
     ) -> int:
+        at = validate_at(at)
         at = time.time() if at is None else at
         with immediate(self.con):
             return self._close_edges(subject, predicate, obj, at)
 
     def invalidate_predicate(self, predicate: str, *, at: Optional[float] = None) -> int:
         """Soft-invalidate every currently-valid edge with this predicate."""
+        at = validate_at(at)
         at = time.time() if at is None else at
         with immediate(self.con):
             cur = self.con.execute(
@@ -151,6 +155,7 @@ class KnowledgeGraph:
         runs in one write transaction — concurrent writers that each closed "the
         current" fact and then inserted their own left the pair with several
         valid facts at once (rule T1)."""
+        at = validate_at(at)
         at = time.time() if at is None else at
         with immediate(self.con):
             # Ordering guard against the newest edge for the pair (valid or not).
@@ -196,6 +201,7 @@ class KnowledgeGraph:
         predicate: Optional[str] = None,
         at: Optional[float] = None,
     ) -> list[dict]:
+        at = validate_at(at)
         clause = ["1=1"]
         params: list = []
         if subject:

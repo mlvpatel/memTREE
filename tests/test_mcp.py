@@ -34,6 +34,37 @@ def test_missing_project_errors():
     assert r["result"].get("isError") is True
 
 
+def test_bad_timestamps_are_tool_errors_not_writes():
+    """An MCP host can send `at` as a string or in milliseconds. Both used to be
+    accepted: the fact landed with a valid_from far in the future, after which
+    every normal write was refused as out-of-order — the pair froze for good."""
+    for at in ("inf", "nan", 1789646316850):
+        r = _call(
+            "memory_fact",
+            {
+                "project": "mcp_ts",
+                "subject": "user",
+                "predicate": "lives_in",
+                "object": "Paris",
+                "at": at,
+            },
+        )
+        assert r["result"].get("isError") is True
+        assert "Timestamp" in r["result"]["content"][0]["text"]
+
+    r = _call("memory_add", {"project": "mcp_ts", "text": "note", "at": "inf"})
+    assert r["result"].get("isError") is True
+
+    # the pair is untouched, so an ordinary write still works
+    ok = _call(
+        "memory_fact",
+        {"project": "mcp_ts", "subject": "user", "predicate": "lives_in", "object": "Berlin"},
+    )
+    assert ok["result"].get("isError") is None
+    recall = _call("memory_recall", {"project": "mcp_ts", "subject": "user"})
+    assert "Berlin" in recall["result"]["content"][0]["text"]
+
+
 def test_unknown_method():
     r = handle({"jsonrpc": "2.0", "id": 9, "method": "bogus", "params": {}})
     assert r["error"]["code"] == -32601

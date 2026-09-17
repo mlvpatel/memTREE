@@ -11,6 +11,10 @@ class ProjectNameError(MemTreeError):
     pass
 
 
+class TimestampError(MemTreeError):
+    pass
+
+
 class DimensionMismatchError(MemTreeError):
     pass
 

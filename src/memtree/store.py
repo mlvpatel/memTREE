@@ -24,6 +24,7 @@ from .errors import DimensionMismatchError, EmbedderIdentityMismatchError
 from .lexical import fts_match_query
 from .project import project_db_path
 from .schema import apply_schema, immediate
+from .validate import validate_at
 
 
 def _encode(vec: Optional[list[float]]) -> Optional[bytes]:
@@ -173,6 +174,10 @@ class Store:
     ) -> str:
         if embedding is not None and dim is not None and len(embedding) != dim:
             raise DimensionMismatchError(f"embedding length {len(embedding)} != declared dim {dim}")
+        # Validate BEFORE taking any lock: a bad value never reaches SQL, and a
+        # refusal cannot leave a transaction open.
+        valid_from = validate_at(valid_from, field="valid_from")
+        ts = validate_at(ts, field="ts")
         self.ensure_identity(model, dim)
         mid = uuid.uuid4().hex
         now = time.time()
@@ -206,6 +211,7 @@ class Store:
         return mid
 
     def invalidate(self, mid: str, *, at: Optional[float] = None) -> bool:
+        at = validate_at(at)
         at = time.time() if at is None else at
         cur = self.con.execute(
             "UPDATE memories SET invalid_at=? WHERE id=? AND invalid_at IS NULL", (at, mid)

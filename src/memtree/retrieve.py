@@ -18,6 +18,7 @@ from .fusion import fuse
 from .lexical import get_bm25_params, normalize_bm25
 from .redact import redact
 from .store import Record, Store
+from .validate import validate_at
 
 # reranker: (query, records) -> reordered records
 Reranker = Callable[[str, list[Record]], list[Record]]
@@ -47,6 +48,7 @@ def search(
 ) -> RetrievalResult:
     if k <= 0:
         raise MemTreeError(f"k must be a positive integer, got {k}")
+    at = validate_at(at)  # a NaN/inf as-of filter would silently match nothing
     if threshold is None:
         threshold = get_profile().grounding_threshold
 
