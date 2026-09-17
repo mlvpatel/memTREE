@@ -1,3 +1,7 @@
+import sqlite3
+import threading
+import time
+
 import pytest
 
 from memtree.errors import EmbedderIdentityMismatchError, ProjectNameError
@@ -52,6 +56,42 @@ def test_vector_and_fts_candidates():
     fc = s.fts_candidates("cat", 5)
     recs = s.records_by_ids([mid for mid, _ in fc])
     assert any("cat" in r.text for r in recs.values())
+
+
+def test_opens_fresh_db_while_another_connection_is_writing():
+    """Enabling WAL on a fresh db needs an exclusive lock, and SQLite answers
+    SQLITE_BUSY *immediately* — skipping the busy handler — while another
+    connection holds a write lock. The open must retry instead of failing
+    (CI flake: test_concurrent_first_write_identity_race)."""
+    path = str(project_db_path("wal_convert"))
+    seed = sqlite3.connect(path)  # fresh db, still in rollback-journal mode
+    seed.execute("CREATE TABLE seed(x)")
+    seed.commit()
+    seed.close()
+
+    writing, released = threading.Event(), threading.Event()
+
+    def hold_write_lock():  # own connection: sqlite objects never cross threads
+        con = sqlite3.connect(path)
+        con.execute("BEGIN DEFERRED")
+        con.execute("INSERT INTO seed VALUES(1)")  # takes RESERVED
+        writing.set()
+        time.sleep(0.3)
+        con.rollback()
+        con.close()
+        released.set()
+
+    holder = threading.Thread(target=hold_write_lock)
+    holder.start()
+    assert writing.wait(timeout=5)
+    try:
+        s = Store("wal_convert")
+        mode = s.con.execute("PRAGMA journal_mode").fetchone()[0]
+        s.close()
+    finally:
+        holder.join(timeout=5)
+    assert released.is_set()  # the open waited for the writer instead of failing
+    assert str(mode).lower() == "wal"
 
 
 def test_validity_asof_filter():

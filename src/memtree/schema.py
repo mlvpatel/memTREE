@@ -8,7 +8,8 @@ advertise it as the running store.
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 
 from .errors import SchemaVersionError
 
@@ -62,22 +63,44 @@ CREATE TABLE IF NOT EXISTS edges (
 """
 
 
+@contextmanager
+def immediate(con: sqlite3.Connection) -> Iterator[None]:
+    """Run a check-then-write sequence as ONE write transaction.
+
+    Upgrading a read lock to a write lock mid-transaction returns SQLITE_BUSY
+    immediately — SQLite skips the busy handler because waiting could deadlock —
+    so anything that reads a row and then writes based on it must take the write
+    lock up front with BEGIN IMMEDIATE. Rolls back on failure so a failed write
+    never leaves the transaction (and the db) locked for other connections.
+    """
+    con.execute("BEGIN IMMEDIATE")
+    try:
+        yield
+    except BaseException:
+        con.rollback()
+        raise
+    con.commit()
+
+
 def apply_schema(con: sqlite3.Connection) -> None:
     con.executescript(DDL)
+    with immediate(con):
+        _apply_version(con)
+
+
+def _apply_version(con: sqlite3.Connection) -> None:
     row = con.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
     if row is None:
         con.execute(
             "INSERT INTO meta(key, value) VALUES ('schema_version', ?)",
             (str(SCHEMA_VERSION),),
         )
-        con.commit()
         return
     try:
         stored = int(row["value"])
     except (TypeError, ValueError) as e:
         raise SchemaVersionError(f"invalid schema_version {row['value']!r}") from e
     if stored == SCHEMA_VERSION:
-        con.commit()
         return
     if stored > SCHEMA_VERSION:
         raise SchemaVersionError(
@@ -92,4 +115,3 @@ def apply_schema(con: sqlite3.Connection) -> None:
             )
         step(con)
         con.execute("UPDATE meta SET value=? WHERE key='schema_version'", (str(target),))
-    con.commit()
