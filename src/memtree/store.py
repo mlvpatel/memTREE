@@ -3,7 +3,8 @@
 Invariants enforced here:
 - one <project>.db per project (physical isolation)
 - parameterized SQL only
-- NO DELETE in write paths — `forget` sets invalid_at (supersede, don't overwrite)
+- NO DELETE in write paths — `forget` sets invalid_at (supersede, don't overwrite);
+  the sole exception is the audited `purge` admin path (rules/RULES.md T2)
 - one (model, dim) per DB (embedder-identity guard)
 Adapts the mempalace/backends/base.py (MIT) collection contract + check_embedder_identity,
 and the mem0/memory/storage.py (Apache-2.0) history-table idea.
@@ -11,6 +12,7 @@ and the mem0/memory/storage.py (Apache-2.0) history-table idea.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 import time
@@ -20,7 +22,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
-from .errors import DimensionMismatchError, EmbedderIdentityMismatchError
+from .errors import DimensionMismatchError, EmbedderIdentityMismatchError, MemTreeError
 from .lexical import fts_match_query
 from .project import project_db_path, restrict_db_files
 from .schema import apply_schema, immediate
@@ -225,6 +227,50 @@ class Store:
             self.con.commit()
             return True
         return False
+
+    def purge(self, mid: str) -> bool:
+        """Remove every copy of one memory's text — the ONE audited exception to
+        "supersede, never delete" (rule T2).
+
+        `forget` is the normal path: it supersedes and keeps the row readable
+        forever. That is wrong for a secret that slipped past the redactor, and
+        the text lives in four places: the row, the FTS index, the history
+        bodies written on add, and any citation pointing at it. All four go;
+        the audit trail stays as a content-free tombstone (sha256 of the text),
+        and checkpoint + VACUUM rewrite the file so the freed pages cannot be
+        read back. The fact an edge asserts is kept — only its dangling
+        source_id is cleared.
+
+        Admin-only: the CLI requires --yes and MCP does not expose it, so a
+        prompt-injected model can never destroy memory.
+        """
+        if not mid:
+            raise MemTreeError("purge requires a memory id")
+        with immediate(self.con):
+            row = self.con.execute("SELECT text FROM memories WHERE id=?", (mid,)).fetchone()
+            if row is None:
+                return False
+            digest = hashlib.sha256(row["text"].encode()).hexdigest()
+            self.con.execute("DELETE FROM memories WHERE id=?", (mid,))
+            self.con.execute("DELETE FROM memories_fts WHERE mid=?", (mid,))
+            # FTS5 keeps a deleted row's postings — the secret's own tokens — in
+            # its segments until they are merged.
+            self.con.execute("INSERT INTO memories_fts(memories_fts) VALUES('optimize')")
+            self.con.execute("UPDATE edges SET source_id=NULL WHERE source_id=?", (mid,))
+            self.con.execute("UPDATE history SET old_text=NULL, new_text=NULL WHERE mid=?", (mid,))
+            self.con.execute(
+                "INSERT INTO history(id,mid,event,old_text,new_text,ts) VALUES(?,?,?,?,?,?)",
+                (uuid.uuid4().hex, mid, "purge", None, f"sha256:{digest}", time.time()),
+            )
+        # Outside the transaction: VACUUM cannot run inside one. Checkpoint
+        # first so no old page survives in the sidecar, then again AFTER the
+        # VACUUM — in WAL mode the rebuilt db lands in the WAL, so without the
+        # second fold the freed pages stay readable in the main file.
+        self.checkpoint()
+        self.con.execute("VACUUM")
+        self.checkpoint()
+        restrict_db_files(self.path)  # VACUUM rewrites the file
+        return True
 
     # ---- reads ----
     def get(self, mid: str) -> Optional[Record]:

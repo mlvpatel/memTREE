@@ -23,7 +23,7 @@ and any LLM can use it.
 ## Hard rules (non-negotiable) — full enforced list: [rules/RULES.md](rules/RULES.md) (25 invariants)
 1. **Local-first.** No cloud egress by default. **No telemetry, ever.** External endpoints only when explicitly configured; warn before sending memory off-machine.
 2. **Per-project isolation is physical** — one DB file / one Docker volume per project. Never a shared collection with tags.
-3. **Supersede, don't overwrite.** Facts carry `valid_from`/`invalid_at`; a contradiction invalidates the old and adds the new — keep both.
+3. **Supersede, don't overwrite.** Facts carry `valid_from`/`invalid_at`; a contradiction invalidates the old and adds the new — keep both. Hard removal exists only as `memtree purge --yes` (audited, CLI-only, never an MCP tool) for content that must not survive.
 4. **Retrieval must work with zero LLM.** The LLM is optional (reconciliation/rerank only).
 5. **Never write secrets to memory** — redact credentials before persist (see hooks/block-sensitive-writes.sh). Names/emails are **not** redacted (legitimate memory). `MEMTREE_PROJECTS` allowlists which DBs stdio MCP may open.
 6. **Embedding dim is lock-in** — store `model` + `dim` in metadata; detect on change.

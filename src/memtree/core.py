@@ -91,6 +91,11 @@ class MemTree:
             raise MemTreeError("forget requires an id or predicate")
         return self.store.invalidate(mid)
 
+    def purge(self, mid: str) -> bool:
+        """Hard-remove one memory's text everywhere (audited). Use `forget` for
+        normal supersede — this is for a secret that must not survive."""
+        return self.store.purge(mid)
+
     def reconcile(
         self, observation: str, *, source: Optional[str] = None, at: Optional[float] = None
     ) -> list[str]:

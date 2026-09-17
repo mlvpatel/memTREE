@@ -44,6 +44,10 @@ def _build_parser() -> argparse.ArgumentParser:
     with_project(fo)
     fo.add_argument("id", nargs="?", help="memory id to invalidate")
     fo.add_argument("--predicate", help="invalidate all KG facts with this predicate")
+    pu = sub.add_parser("purge", help="hard-remove a memory's text everywhere (audited)")
+    with_project(pu)
+    pu.add_argument("id", help="memory id to purge")
+    pu.add_argument("--yes", action="store_true", help="required: purge cannot be undone")
     rc = sub.add_parser("reconcile")
     with_project(rc)
     rc.add_argument("observation")
@@ -135,6 +139,13 @@ def main(argv: Optional[list[str]] = None) -> int:
             else:
                 raise MemTreeError("forget requires an id or --predicate")
             print("invalidated" if ok else "(not found or already invalid)")
+        elif args.cmd == "purge":
+            if not args.yes:
+                raise MemTreeError(
+                    f"purge removes {args.id} and its text for good (no supersede, no undo); "
+                    "re-run with --yes"
+                )
+            print("purged" if mt.purge(args.id) else "(not found)")
         elif args.cmd == "reconcile":
             ids = mt.reconcile(args.observation)
             print("\n".join(ids) if ids else "(no facts / no llm)")
