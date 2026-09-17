@@ -20,6 +20,7 @@ import uuid
 from typing import Callable, Optional
 
 from .errors import MemTreeError
+from .schema import immediate
 
 
 def _toks(s: str) -> set[str]:
@@ -56,6 +57,19 @@ class KnowledgeGraph:
         """Insert an edge. Returns False (and changes nothing) if the exact
         (subject,predicate,object,valid_from) already exists — never resurrects."""
         vf = time.time() if valid_from is None else valid_from
+        with immediate(self.con):
+            return self._insert_edge(subject, predicate, obj, vf, confidence, source_id)
+
+    # ---- commit-free primitives: callers own the transaction ----
+    def _insert_edge(
+        self,
+        subject: str,
+        predicate: str,
+        obj: str,
+        vf: float,
+        confidence: float,
+        source_id: Optional[str],
+    ) -> bool:
         cur = self.con.execute(
             "INSERT INTO edges"
             "(subject,predicate,object,valid_from,invalid_at,confidence,source_id)"
@@ -66,16 +80,13 @@ class KnowledgeGraph:
         inserted = bool(cur.rowcount)
         if inserted:
             self._audit("edge_add", subject, predicate, {"object": obj, "valid_from": vf}, vf)
-        self.con.commit()
         return inserted
 
-    def invalidate(
-        self, subject: str, predicate: str, obj: Optional[str] = None, *, at: Optional[float] = None
-    ) -> int:
-        at = time.time() if at is None else at
+    def _close_edges(self, subject: str, predicate: str, obj: Optional[str], at: float) -> int:
         if obj is None:
             cur = self.con.execute(
-                "UPDATE edges SET invalid_at=? WHERE subject=? AND predicate=? AND invalid_at IS NULL",
+                "UPDATE edges SET invalid_at=? "
+                "WHERE subject=? AND predicate=? AND invalid_at IS NULL",
                 (at, subject, predicate),
             )
         else:
@@ -92,26 +103,32 @@ class KnowledgeGraph:
                 {"object": obj, "at": at, "closed": cur.rowcount},
                 at,
             )
-        self.con.commit()
-        return cur.rowcount
+        return int(cur.rowcount)
+
+    def invalidate(
+        self, subject: str, predicate: str, obj: Optional[str] = None, *, at: Optional[float] = None
+    ) -> int:
+        at = time.time() if at is None else at
+        with immediate(self.con):
+            return self._close_edges(subject, predicate, obj, at)
 
     def invalidate_predicate(self, predicate: str, *, at: Optional[float] = None) -> int:
         """Soft-invalidate every currently-valid edge with this predicate."""
         at = time.time() if at is None else at
-        cur = self.con.execute(
-            "UPDATE edges SET invalid_at=? WHERE predicate=? AND invalid_at IS NULL",
-            (at, predicate),
-        )
-        if cur.rowcount:
-            self._audit(
-                "edge_invalidate",
-                "*",
-                predicate,
-                {"object": None, "at": at, "closed": cur.rowcount},
-                at,
+        with immediate(self.con):
+            cur = self.con.execute(
+                "UPDATE edges SET invalid_at=? WHERE predicate=? AND invalid_at IS NULL",
+                (at, predicate),
             )
-        self.con.commit()
-        return cur.rowcount
+            if cur.rowcount:
+                self._audit(
+                    "edge_invalidate",
+                    "*",
+                    predicate,
+                    {"object": None, "at": at, "closed": cur.rowcount},
+                    at,
+                )
+            return int(cur.rowcount)
 
     def set_fact(
         self,
@@ -128,42 +145,49 @@ class KnowledgeGraph:
 
         Rejects `at` older than the newest fact (as-of READS explore history;
         out-of-order WRITES would corrupt the timeline). A no-op only when `obj`
-        is ALREADY the current valid fact."""
+        is ALREADY the current valid fact.
+
+        Reads the current fact and then writes based on it, so the WHOLE sequence
+        runs in one write transaction — concurrent writers that each closed "the
+        current" fact and then inserted their own left the pair with several
+        valid facts at once (rule T1)."""
         at = time.time() if at is None else at
+        with immediate(self.con):
+            # Ordering guard against the newest edge for the pair (valid or not).
+            newest = self.con.execute(
+                "SELECT MAX(valid_from) AS v FROM edges WHERE subject=? AND predicate=?",
+                (subject, predicate),
+            ).fetchone()["v"]
+            if newest is not None and at < newest:
+                raise MemTreeError(
+                    f"set_fact at={at} predates the latest fact for "
+                    f"({subject!r}, {predicate!r}) at {newest}; "
+                    "use query(at=...) to read history — never rewrite it"
+                )
 
-        # Ordering guard against the newest edge for the pair (valid or not).
-        newest = self.con.execute(
-            "SELECT MAX(valid_from) AS v FROM edges WHERE subject=? AND predicate=?",
-            (subject, predicate),
-        ).fetchone()["v"]
-        if newest is not None and at < newest:
-            raise MemTreeError(
-                f"set_fact at={at} predates the latest fact for "
-                f"({subject!r}, {predicate!r}) at {newest}; "
-                "use query(at=...) to read history — never rewrite it"
-            )
+            # No-op only if obj is already the CURRENT (valid) fact — not merely
+            # the newest row, which may be an already-invalidated edge.
+            already_current = self.con.execute(
+                "SELECT 1 FROM edges "
+                "WHERE subject=? AND predicate=? AND object=? AND invalid_at IS NULL",
+                (subject, predicate, obj),
+            ).fetchone()
+            if already_current is not None:
+                return
 
-        # No-op only if obj is already the CURRENT (valid) fact — not merely the
-        # newest row, which may be an already-invalidated edge.
-        already_current = self.con.execute(
-            "SELECT 1 FROM edges WHERE subject=? AND predicate=? AND object=? AND invalid_at IS NULL",
-            (subject, predicate, obj),
-        ).fetchone()
-        if already_current is not None:
-            return
-
-        self.invalidate(subject, predicate, at=at)
-        if not self.add_triple(subject, predicate, obj, valid_from=at, source_id=source_id):
-            # The exact (subject,predicate,obj,at) edge already exists (invalidated):
-            # ON CONFLICT DO NOTHING would leave the pair with ZERO valid facts, so
-            # REOPEN that edge instead — obj becomes current, valid from `at`.
-            self.con.execute(
-                "UPDATE edges SET invalid_at=NULL, source_id=? "
-                "WHERE subject=? AND predicate=? AND object=? AND valid_from=?",
-                (source_id, subject, predicate, obj, at),
-            )
-            self._audit("edge_reopen", subject, predicate, {"object": obj, "valid_from": at}, at)
-            self.con.commit()
+            self._close_edges(subject, predicate, None, at)
+            if not self._insert_edge(subject, predicate, obj, at, 1.0, source_id):
+                # The exact (subject,predicate,obj,at) edge already exists
+                # (invalidated): ON CONFLICT DO NOTHING would leave the pair with
+                # ZERO valid facts, so REOPEN it — obj becomes current from `at`.
+                self.con.execute(
+                    "UPDATE edges SET invalid_at=NULL, source_id=? "
+                    "WHERE subject=? AND predicate=? AND object=? AND valid_from=?",
+                    (source_id, subject, predicate, obj, at),
+                )
+                self._audit(
+                    "edge_reopen", subject, predicate, {"object": obj, "valid_from": at}, at
+                )
 
     def query(
         self,

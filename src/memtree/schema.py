@@ -110,8 +110,6 @@ def _apply_version(con: sqlite3.Connection) -> None:
     for target in range(stored + 1, SCHEMA_VERSION + 1):
         step = MIGRATIONS.get(target)
         if step is None:
-            raise SchemaVersionError(
-                f"no migration from schema_version {target - 1} to {target}"
-            )
+            raise SchemaVersionError(f"no migration from schema_version {target - 1} to {target}")
         step(con)
         con.execute("UPDATE meta SET value=? WHERE key='schema_version'", (str(target),))

@@ -146,13 +146,10 @@ class Store:
             # Same (model, dim) → ok; mismatch still raises.
             with immediate(self.con):
                 self.con.execute(
-                    "INSERT INTO meta(key,value) VALUES('embedder',?) "
-                    "ON CONFLICT(key) DO NOTHING",
+                    "INSERT INTO meta(key,value) VALUES('embedder',?) ON CONFLICT(key) DO NOTHING",
                     (want,),
                 )
-                row = self.con.execute(
-                    "SELECT value FROM meta WHERE key='embedder'"
-                ).fetchone()
+                row = self.con.execute("SELECT value FROM meta WHERE key='embedder'").fetchone()
         if row is None:
             raise EmbedderIdentityMismatchError("embedder identity missing after insert")
         if row["value"] != want:
@@ -175,9 +172,7 @@ class Store:
         ts: Optional[float] = None,
     ) -> str:
         if embedding is not None and dim is not None and len(embedding) != dim:
-            raise DimensionMismatchError(
-                f"embedding length {len(embedding)} != declared dim {dim}"
-            )
+            raise DimensionMismatchError(f"embedding length {len(embedding)} != declared dim {dim}")
         self.ensure_identity(model, dim)
         mid = uuid.uuid4().hex
         now = time.time()
