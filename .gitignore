@@ -24,3 +24,11 @@ htmlcov/
 # rendered per-project compose files (memtree up)
 /compose/
 *.db-*
+
+# macOS Finder metadata
+.DS_Store
+
+# ruflo-core plugin local runtime state
+.claude-flow/
+.claude/proven-config.json
+.claude/.proven-config-version
