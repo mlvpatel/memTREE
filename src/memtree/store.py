@@ -23,7 +23,7 @@ from typing import Optional
 from .errors import DimensionMismatchError, EmbedderIdentityMismatchError
 from .lexical import fts_match_query
 from .project import project_db_path
-from .schema import apply_schema
+from .schema import apply_schema, immediate
 
 
 def _encode(vec: Optional[list[float]]) -> Optional[bytes]:
@@ -85,6 +85,37 @@ def _to_record(row: sqlite3.Row, score: float = 0.0) -> Record:
 
 TIERS = ("episodic", "semantic", "procedural")
 
+_WAL_ATTEMPTS = 50
+_WAL_RETRY_DELAY_S = 0.02  # 50 x 20ms = 1s budget, far longer than a first write
+
+
+def _journal_mode(con: sqlite3.Connection) -> str:
+    return str(con.execute("PRAGMA journal_mode").fetchone()[0]).lower()
+
+
+def _enable_wal(con: sqlite3.Connection) -> None:
+    """Put the db in WAL mode, tolerating a concurrent first open.
+
+    journal_mode belongs to the *database*, so only the first connection
+    converts it — and that conversion needs an exclusive lock. While another
+    connection holds a write lock SQLite answers SQLITE_BUSY **immediately**,
+    skipping the busy handler (waiting could deadlock), so a plain
+    `PRAGMA journal_mode=WAL` loses that race and fails the open. Retry briefly
+    and accept WAL set by whichever connection won.
+    """
+    last: Optional[sqlite3.OperationalError] = None
+    for _ in range(_WAL_ATTEMPTS):
+        if _journal_mode(con) == "wal":
+            return
+        try:
+            con.execute("PRAGMA journal_mode=WAL")
+            return
+        except sqlite3.OperationalError as e:
+            last = e
+            time.sleep(_WAL_RETRY_DELAY_S)
+    if _journal_mode(con) != "wal" and last is not None:
+        raise last
+
 
 class Store:
     def __init__(self, project: str):
@@ -92,9 +123,9 @@ class Store:
         self.path: Path = project_db_path(project)
         self.con = sqlite3.connect(str(self.path))
         self.con.row_factory = sqlite3.Row
-        # WAL: readers don't block the writer (concurrent CLI + MCP host on one db)
-        self.con.execute("PRAGMA journal_mode=WAL")
         self.con.execute("PRAGMA busy_timeout=5000")
+        # WAL: readers don't block the writer (concurrent CLI + MCP host on one db)
+        _enable_wal(self.con)
         apply_schema(self.con)
 
     def checkpoint(self) -> None:
@@ -109,15 +140,19 @@ class Store:
         want = f"{model}:{dim}"
         row = self.con.execute("SELECT value FROM meta WHERE key='embedder'").fetchone()
         if row is None:
-            # Concurrent first-writes: only one INSERT wins; the rest no-op then
-            # re-read. Same (model, dim) → ok; mismatch still raises.
-            self.con.execute(
-                "INSERT INTO meta(key,value) VALUES('embedder',?) "
-                "ON CONFLICT(key) DO NOTHING",
-                (want,),
-            )
-            self.con.commit()
-            row = self.con.execute("SELECT value FROM meta WHERE key='embedder'").fetchone()
+            # Concurrent first-writes: one write transaction (never a read lock
+            # upgraded mid-flight, which SQLite refuses immediately), so only one
+            # INSERT wins; the rest no-op then re-read inside the same lock.
+            # Same (model, dim) → ok; mismatch still raises.
+            with immediate(self.con):
+                self.con.execute(
+                    "INSERT INTO meta(key,value) VALUES('embedder',?) "
+                    "ON CONFLICT(key) DO NOTHING",
+                    (want,),
+                )
+                row = self.con.execute(
+                    "SELECT value FROM meta WHERE key='embedder'"
+                ).fetchone()
         if row is None:
             raise EmbedderIdentityMismatchError("embedder identity missing after insert")
         if row["value"] != want:
