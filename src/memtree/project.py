@@ -64,6 +64,28 @@ def restrict_db_files(path: Path) -> None:
             _restrict(p, DB_MODE)
 
 
+def sanitize_project(name: str) -> str:
+    """Turn a directory name into a valid project id (`My App` -> `my-app`)."""
+    slug = re.sub(r"[^a-z0-9._-]+", "-", name.strip().lower()).strip("-._")[:64]
+    if not _VALID.match(slug):
+        raise ProjectNameError(f"cannot derive a project name from {name!r}")
+    return slug
+
+
+def host_project() -> str:
+    """Which project this process is bound to.
+
+    The HOST decides — never the model. An MCP tool argument naming the project
+    lets a prompt-injected model read another project's memories, which defeats
+    the isolation the file layout provides. `MEMTREE_PROJECT` wins; otherwise
+    the working directory's name (the harness launches the server in the repo).
+    """
+    explicit = os.environ.get("MEMTREE_PROJECT")
+    if explicit:
+        return validate_project(explicit.strip())
+    return validate_project(sanitize_project(Path.cwd().name))
+
+
 def project_db_path(project: str) -> Path:
     validate_project(project)
     d = home_dir()

@@ -7,3 +7,4 @@
 5. **RAG posture:** GraphRAG-**lite** (light temporal KG), NOT heavy community-graph GraphRAG. Agentic RAG comes free via the MCP host; optional internal multi-hop later.
 6. **Own a lean core** — don't fork mem0/mempalace; borrow their permissively-licensed parts (mem0 Apache-2.0, mempalace MIT).
 7. **Language:** Python 3.12 + uv (fastest to ship, best lib fit). Optional Rust core later (single binary, like `forge`).
+8. **The MCP host binds the project, not the model.** Tools no longer take a `project` argument: it comes from `MEMTREE_PROJECT` or the server's working directory, and a call naming a different project is refused. Per-project files are the isolation guarantee, so letting a tool argument choose the project handed a prompt-injected model the key to every project. Retrieved memory is also returned framed as data, not instructions. Git-aware resolution (worktrees, remotes, aliases) comes with schema v2.

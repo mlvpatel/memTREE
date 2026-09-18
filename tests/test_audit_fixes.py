@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+
 import pytest
 
 from memtree.cli import main as cli_main
@@ -17,6 +19,10 @@ from memtree.store import Record
 
 
 def _call(name: str, args: dict, i: int = 1) -> dict:
+    args = dict(args)
+    project = args.pop("project", None)
+    if project:  # the host binds the project, never the model (see test_mcp.py)
+        os.environ["MEMTREE_PROJECT"] = project
     return handle(
         {
             "jsonrpc": "2.0",

@@ -8,6 +8,7 @@ def tmp_home(monkeypatch, tmp_path):
     monkeypatch.setenv("MEMTREE_EMBED", "stub")  # offline, deterministic default in tests
     monkeypatch.setenv("MEMTREE_RERANK", "stub")  # never load the heavy reranker in tests
     monkeypatch.delenv("MEMTREE_PROJECTS", raising=False)
+    monkeypatch.delenv("MEMTREE_PROJECT", raising=False)  # each test binds its own
     monkeypatch.delenv("MEMTREE_ALLOW_HOSTS", raising=False)
     monkeypatch.delenv("MEMTREE_STRICT_EMBED", raising=False)
     monkeypatch.delenv("MEMTREE_LLM", raising=False)

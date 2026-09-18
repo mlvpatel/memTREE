@@ -1,5 +1,6 @@
 """Temporal KG surfaces: core supersede/as-of + CLI + MCP parity (rules T1/T4)."""
 
+import os
 from memtree.cli import main
 from memtree.core import MemTree
 from memtree.mcp_server import handle
@@ -27,6 +28,10 @@ def test_cli_fact_recall(capsys):
 
 
 def _call(n, a):
+    a = dict(a)
+    project = a.pop("project", None)
+    if project:  # the host binds the project, never the model (see test_mcp.py)
+        os.environ["MEMTREE_PROJECT"] = project
     return handle(
         {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": n, "arguments": a}}
     )
