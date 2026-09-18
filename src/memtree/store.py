@@ -186,47 +186,50 @@ class Store:
         now = time.time()
         vf = now if valid_from is None else valid_from
         t = now if ts is None else ts
-        self.con.execute(
-            "INSERT INTO memories"
-            "(id,project,tier,text,embedding,model,dim,entities,valid_from,invalid_at,source,ts)"
-            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-            (
-                mid,
-                self.project,
-                tier,
-                text,
-                _encode(embedding),
-                model,
-                dim,
-                json.dumps(entities or []),
-                vf,
-                None,
-                source,
-                t,
-            ),
-        )
-        self.con.execute("INSERT INTO memories_fts(mid,text) VALUES(?,?)", (mid, text))
-        self.con.execute(
-            "INSERT INTO history(id,mid,event,old_text,new_text,ts) VALUES(?,?,?,?,?,?)",
-            (uuid.uuid4().hex, mid, "add", None, text, t),
-        )
-        self.con.commit()
+        # Row, index entry and audit row are one fact about the world: all three
+        # land or none do, and a failure rolls back instead of leaving the write
+        # lock held against every other connection.
+        with immediate(self.con):
+            self.con.execute(
+                "INSERT INTO memories"
+                "(id,project,tier,text,embedding,model,dim,entities,valid_from,invalid_at,source,ts)"
+                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    mid,
+                    self.project,
+                    tier,
+                    text,
+                    _encode(embedding),
+                    model,
+                    dim,
+                    json.dumps(entities or []),
+                    vf,
+                    None,
+                    source,
+                    t,
+                ),
+            )
+            self.con.execute("INSERT INTO memories_fts(mid,text) VALUES(?,?)", (mid, text))
+            self.con.execute(
+                "INSERT INTO history(id,mid,event,old_text,new_text,ts) VALUES(?,?,?,?,?,?)",
+                (uuid.uuid4().hex, mid, "add", None, text, t),
+            )
         return mid
 
     def invalidate(self, mid: str, *, at: Optional[float] = None) -> bool:
         at = validate_at(at)
         at = time.time() if at is None else at
-        cur = self.con.execute(
-            "UPDATE memories SET invalid_at=? WHERE id=? AND invalid_at IS NULL", (at, mid)
-        )
-        if cur.rowcount:
+        with immediate(self.con):
+            cur = self.con.execute(
+                "UPDATE memories SET invalid_at=? WHERE id=? AND invalid_at IS NULL", (at, mid)
+            )
+            if not cur.rowcount:
+                return False
             self.con.execute(
                 "INSERT INTO history(id,mid,event,old_text,new_text,ts) VALUES(?,?,?,?,?,?)",
                 (uuid.uuid4().hex, mid, "invalidate", None, None, at),
             )
-            self.con.commit()
-            return True
-        return False
+        return True
 
     def purge(self, mid: str) -> bool:
         """Remove every copy of one memory's text — the ONE audited exception to
@@ -349,21 +352,23 @@ class Store:
         if not embedder.dim:  # lazy-dim backends (e.g. Ollama) on an empty DB
             embedder.embed(["memtree identity probe"])
         now = time.time()
-        for r, v in zip(rows, vecs):
+        # All-or-nothing: a half-migrated db would mix two vector spaces while
+        # still claiming one (model, dim) identity.
+        with immediate(self.con):
+            for r, v in zip(rows, vecs):
+                self.con.execute(
+                    "UPDATE memories SET embedding=?, model=?, dim=? WHERE id=?",
+                    (_encode(v), embedder.model, embedder.dim, r["id"]),
+                )
+                self.con.execute(
+                    "INSERT INTO history(id,mid,event,old_text,new_text,ts) VALUES(?,?,?,?,?,?)",
+                    (uuid.uuid4().hex, r["id"], "reembed", None, None, now),
+                )
             self.con.execute(
-                "UPDATE memories SET embedding=?, model=?, dim=? WHERE id=?",
-                (_encode(v), embedder.model, embedder.dim, r["id"]),
+                "INSERT INTO meta(key,value) VALUES('embedder',?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (f"{embedder.model}:{embedder.dim}",),
             )
-            self.con.execute(
-                "INSERT INTO history(id,mid,event,old_text,new_text,ts) VALUES(?,?,?,?,?,?)",
-                (uuid.uuid4().hex, r["id"], "reembed", None, None, now),
-            )
-        self.con.execute(
-            "INSERT INTO meta(key,value) VALUES('embedder',?) "
-            "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-            (f"{embedder.model}:{embedder.dim}",),
-        )
-        self.con.commit()
         return len(rows)
 
     def embedder_identity(self) -> Optional[str]:
@@ -380,3 +385,9 @@ class Store:
 
     def close(self) -> None:
         self.con.close()
+
+    def __enter__(self) -> "Store":
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()

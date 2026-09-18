@@ -170,3 +170,12 @@ class MemTree:
 
     def close(self) -> None:
         self.store.close()
+
+    def __enter__(self) -> "MemTree":
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        """`with MemTree(project) as mt:` — closing matters: an open connection
+        holds its sqlite file handles (and, after a failure, could hold a write
+        lock) until the interpreter gets around to collecting it."""
+        self.close()

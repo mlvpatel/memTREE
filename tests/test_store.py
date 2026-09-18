@@ -60,6 +60,35 @@ def test_vector_and_fts_candidates():
     assert any("cat" in r.text for r in recs.values())
 
 
+def test_failed_add_rolls_back_and_leaves_no_lock():
+    """add writes three rows (memory, FTS entry, audit). If one fails the others
+    must not survive, and the write lock must be released — a half-open
+    transaction blocks every other connection until the process exits."""
+    s = Store("add_rollback")
+    s.add("first")
+    s.con.execute("DROP TABLE memories_fts")  # make the second insert fail
+    with pytest.raises(sqlite3.OperationalError):
+        s.add("second")
+    assert s.con.in_transaction is False
+    assert s.count() == 1  # the memories row was rolled back
+
+    other = Store("add_rollback")  # reopening restores the schema; lock is free
+    try:
+        other.add("third")
+        assert other.count() == 2
+    finally:
+        other.close()
+        s.close()
+
+
+def test_context_manager_closes_the_connection():
+    with Store("ctx") as s:
+        s.add("inside the with block")
+        assert s.count() == 1
+    with pytest.raises(sqlite3.ProgrammingError):
+        s.count()  # connection closed on exit
+
+
 def test_db_and_home_are_private_to_the_owner():
     """Memories are private: the store was created 0644 in a 0755 home, so any
     other user on the machine could read them (rule P5 is about secrets, but
