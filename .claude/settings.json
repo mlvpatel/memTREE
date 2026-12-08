@@ -9,6 +9,9 @@
       "Bash(git:*)",
       "Bash(ollama:*)"
     ],
+    "ask": [
+      "Bash(git push:*)"
+    ],
     "deny": [
       "Bash(curl:*)",
       "Bash(wget:*)"
@@ -21,7 +24,11 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash ${CLAUDE_PROJECT_DIR}/hooks/no-cloud-egress.sh"
+            "command": "bash \"${CLAUDE_PROJECT_DIR}/hooks/no-cloud-egress.sh\""
+          },
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PROJECT_DIR}/hooks/guard-destructive.sh\""
           }
         ]
       },
@@ -30,7 +37,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash ${CLAUDE_PROJECT_DIR}/hooks/block-sensitive-writes.sh"
+            "command": "bash \"${CLAUDE_PROJECT_DIR}/hooks/block-sensitive-writes.sh\""
           }
         ]
       }
@@ -41,7 +48,18 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash ${CLAUDE_PROJECT_DIR}/hooks/post-edit-format.sh"
+            "command": "bash \"${CLAUDE_PROJECT_DIR}/hooks/post-edit-format.sh\""
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PROJECT_DIR}/hooks/done-gate.sh\"",
+            "timeout": 180
           }
         ]
       }
