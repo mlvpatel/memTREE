@@ -1,6 +1,7 @@
 ---
 name: hybrid-retrieval
-description: hybrid vector + FTS5 + KG-boost retrieval
+description: Use when changing retrieve.py, fusion.py, lexical.py, rerank.py or the KG boost, or tuning fuse weights, the grounding threshold, refusal or as-of (`at`) filtering.
+user-invocable: false
 ---
 # hybrid-retrieval
 

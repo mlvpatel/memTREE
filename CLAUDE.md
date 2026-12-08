@@ -49,8 +49,8 @@ Precedence on conflict: rules/RULES.md → this file → ponytail plugin → glo
 5. **Decisions** go in memory/decisions.md; no separate PRD/architecture/task-list files per feature.
 
 ## Project map
-`rules/` on-demand rule modules · `commands/` slash commands · `skills/` auto-triggered how-tos ·
-`agents/` isolated-context subagents · `hooks/` deterministic enforcement · `memory/` cross-session context ·
+`rules/` on-demand rule modules · `.claude/commands/` slash commands · `.claude/skills/` auto-triggered how-tos ·
+`.claude/agents/` isolated-context subagents · `hooks/` deterministic enforcement · `.mcp.json` memtree MCP for this repo · `memory/` cross-session context ·
 `workflows/` multi-step blueprints. Full design: `runs/best-memory-plan.md` (in the Skill Forge repo).
 
 ## Safety boundaries

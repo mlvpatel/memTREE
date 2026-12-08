@@ -1,6 +1,7 @@
 ---
 name: toon-serialize
-description: TOON serialization for retrieved rows
+description: Use when changing serialize.py or how retrieved rows are formatted for a prompt (TOON vs minified JSON).
+user-invocable: false
 ---
 # toon-serialize
 
