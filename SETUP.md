@@ -22,7 +22,9 @@ to hard-fail instead — use this on air-gapped machines). HuggingFace backends 
 
 > **One DB, one embedder.** A project's DB locks to the `(model, dim)` it was first written
 > with. If you started on `stub` and switch to `bge-m3`, run `memtree reembed --project X`
-> to migrate; otherwise you'll hit an identity-mismatch error.
+> to migrate; otherwise adding and searching fail with an identity-mismatch error. The memories
+> are intact. If you did not mean to switch, the backend probably went missing: a plain `uv sync`
+> removes extras, so always sync with the extra you use (`uv sync --extra flag`).
 
 ## 2. CLI quick reference
 
@@ -41,13 +43,19 @@ $BIN checkpoint --project myapp                           # flush WAL before cop
 $BIN reembed --project myapp                              # migrate to the configured embedder
 ```
 
-Every command requires `--project`. Retrieval refuses ("no memory") rather than guessing
+Every command requires `--project`. To reach the store an MCP server uses for a folder, pass the
+name `memory_stats` shows (`myapp-<hash>`): plain `myapp` is a different store. Retrieval refuses ("no memory") rather than guessing
 when nothing clears the grounding threshold.
 
 ## 3. Wire into your LLM tools (MCP)
 
-memTREE speaks MCP over stdio via `memtree mcp`. Each tool takes an explicit `project`,
-so one server serves all projects. Command (absolute, no `uv` needed):
+memTREE speaks MCP over stdio via `memtree mcp`. The server is bound to one project when it
+starts, and the model cannot pick another: `MEMTREE_PROJECT` if set, else the folder your tool
+launches it in (store `<folder>-<hash of its full path>`; `memory_stats` shows the name). Set
+`MEMTREE_PROJECT` for apps that do not launch it in your project folder, and to keep a store when
+you move one, but only in that project's own MCP config: in a config shared by all folders it puts
+them all in one store. The path is the identity, so a new project created where an old one used to
+be opens the old one's store; give it its own `MEMTREE_PROJECT`. Command (absolute, no `uv` needed):
 
 ```
 /Users/mlvpatel/.mahtools/memTREE/.venv/bin/memtree mcp
@@ -95,16 +103,15 @@ Tools exposed: `memory_add`, `memory_search`, `memory_get`, `memory_forget`,
 `memory_reconcile`, `memory_fact`, `memory_recall`, `memory_timeline`, `memory_stats`,
 `memory_checkpoint`, `memory_reembed`.
 
-**Confused-deputy note:** stdio MCP can open any project under `MEMTREE_HOME` unless
-you set `MEMTREE_PROJECTS` (comma-separated allowlist). If that env is set, unknown
-`project` arguments are rejected. Unset keeps the single-trusted-operator model.
+**Confused-deputy note:** a tool call that names a project other than the bound one is refused.
+`MEMTREE_PROJECTS` (comma-separated allowlist) additionally limits which projects the server and
+CLI may open at all; a folder-bound server then needs its full `<folder>-<hash>` name listed.
 
 ## 3b. Make agents use it automatically
 
 MCP gives an agent the *ability* to read/write memory — it won't do so unless told.
 Drop [`templates/memory-policy.md`](templates/memory-policy.md) into each project's agent
-rules (CLAUDE.md / AGENTS.md / `.cursor/rules` / `.github/copilot-instructions.md`), with a
-stable `<PROJECT>` slug. Then the agent recalls at the start of a task and records durable
+rules (CLAUDE.md / AGENTS.md / `.cursor/rules` / `.github/copilot-instructions.md`). Then the agent recalls at the start of a task and records durable
 decisions/preferences as it goes — the "auto-updating memory" behavior.
 
 ## Terminal

@@ -32,9 +32,10 @@ class StubEmbedder:
     """Deterministic bag-of-words hash embedding. Zero deps, offline. Similar
     texts share tokens => higher cosine. For tests + zero-setup local default."""
 
-    def __init__(self, dim: int = 64):
+    def __init__(self, dim: int = 64, *, fallback_for: Optional[str] = None):
         self.model = "stub"
         self.dim = dim
+        self.fallback_for = fallback_for  # the missing backend this stands in for, if any
 
     def embed(self, texts: list[str]) -> list[list[float]]:
         return [self._vec(t) for t in texts]
@@ -129,7 +130,7 @@ def _fallback(name: str, hint: str, exc: Exception) -> "StubEmbedder":
     if os.environ.get("MEMTREE_STRICT_EMBED"):
         raise MemTreeError(f"embedder {name!r} unavailable: {exc}. {hint}")
     print(f"memTREE: embedder {name!r} unavailable ({exc}); using stub. {hint}", file=sys.stderr)
-    return StubEmbedder()
+    return StubEmbedder(fallback_for=name)
 
 
 def get_embedder(name: Optional[str] = None) -> Embedder:

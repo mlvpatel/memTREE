@@ -9,7 +9,7 @@ Legend for **Enforced by**: `T:` pytest · `H:` hook · `mypy` · `CI:` pipeline
 ## A. Isolation & scoping
 | # | Invariant | Enforced by |
 |---|-----------|-------------|
-| I1 | Every public op takes an **explicit `project`**; no implicit/default project. | `code` API signatures · CLI `required=True` · `T:test_api_requires_project` |
+| I1 | Every public op is bound to **exactly one project**. The Python API and CLI take it explicitly, with no default. The MCP server is bound by its **host**: `MEMTREE_PROJECT`, else the launch folder (its name + a hash of its full path, so same-named folders never share a store). A tool call naming another project is refused. | `code` API signatures · CLI `required=True` · `host_project` · `T:test_api_requires_project` · `T:test_same_named_folders_do_not_share_a_store` · `T:test_folder_binding_never_hides_an_older_store` · `T:test_server_stays_on_the_store_it_started_with` · `T:test_server_is_pinned_once_a_refused_folder_is_settled` · `T:test_model_cannot_open_another_project` |
 | I2 | Isolation is **physical**: one `<project>.db` file (one Docker volume) per project. Never a shared collection with tag-filters. | `code` `project.py` path derivation · `T:test_isolation` |
 | I3 | Project names are validated (`^[a-z0-9][a-z0-9._-]{0,63}$`); `/` and `..` rejected **before** any file access. | `code` `validate_project` · `T:test_project_name` |
 | I4 | A query on project A returns **0 rows** written under project B. | `code` per-project conn · `T:test_isolation` |
@@ -43,7 +43,7 @@ Legend for **Enforced by**: `T:` pytest · `H:` hook · `mypy` · `CI:` pipeline
 ## E. Storage & schema
 | # | Invariant | Enforced by |
 |---|-----------|-------------|
-| S1 | **One `(model, dim)` per DB**; a mismatched embedder is rejected. | `code` `ensure_identity` · `T:test_store` dim mismatch |
+| S1 | **One `(model, dim)` per DB**; a mismatched embedder is rejected on **reads and writes** (a search must never answer "(no memory)" because the model changed). `reembed` never targets a stub standing in for a missing backend. | `code` `ensure_identity` · `check_identity` · `T:test_store` dim mismatch · `T:test_search_refuses_a_different_embedder` · `T:test_reembed_refuses_a_fallback_stub` · `T:test_memory_added_during_reembed_is_migrated_too` |
 | S2 | **All SQL parameterized** — no string-interpolated values. | `T:test_sql_never_interpolates_source` + review |
 | S3 | Embeddings stored as **float32 BLOB** with explicit `dim`; decode is exact round-trip. | `code` `_encode/_decode` · `T:test_store` |
 | S4 | Schema is **versioned** (`meta.schema_version`); migrations are additive-only; newer/older without a step is refused. | `code` `SCHEMA_VERSION` · `apply_schema` · `T:test_schema_refuses_newer` |

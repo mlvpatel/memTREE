@@ -156,9 +156,19 @@ class Store:
                 row = self.con.execute("SELECT value FROM meta WHERE key='embedder'").fetchone()
         if row is None:
             raise EmbedderIdentityMismatchError("embedder identity missing after insert")
-        if row["value"] != want:
+        self.check_identity(model, dim)
+
+    def check_identity(self, model: Optional[str], dim: Optional[int]) -> None:
+        """Refuse an embedder this store was not built with (rule S1). Reads need
+        this as much as writes: vectors from another model never match, so without
+        it every search says "(no memory)" over a store that is full. Unlike
+        `ensure_identity` it never sets the identity — a read must not lock one."""
+        have, want = self.embedder_identity(), f"{model}:{dim}"
+        if have is not None and have != want:
             raise EmbedderIdentityMismatchError(
-                f"db uses {row['value']} but got {want}; re-embed required"
+                f"this store was embedded with {have}, but the running embedder is {want}, "
+                "so it cannot be searched or added to. Its memories are intact: restore the "
+                "original embedder, or run `memtree reembed` to switch the store on purpose"
             )
 
     # ---- writes ----
@@ -190,6 +200,10 @@ class Store:
         # land or none do, and a failure rolls back instead of leaving the write
         # lock held against every other connection.
         with immediate(self.con):
+            if model is not None and dim is not None:
+                # Again, under the lock: another process may have re-embedded the
+                # store since, and this vector could then never be found.
+                self.check_identity(model, dim)
             self.con.execute(
                 "INSERT INTO memories"
                 "(id,project,tier,text,embedding,model,dim,entities,valid_from,invalid_at,source,ts)"
@@ -345,31 +359,56 @@ class Store:
     def reembed(self, embedder) -> int:
         """Migrate the whole DB to a new embedder: re-encode every memory's vector
         and update the (model, dim) identity. Text/validity/history are untouched
-        (embeddings are an index artifact, not content — no supersede needed)."""
-        rows = self.con.execute("SELECT id, text FROM memories ORDER BY ts").fetchall()
-        texts = [r["text"] for r in rows]
-        vecs = embedder.embed(texts) if texts else []
-        if not embedder.dim:  # lazy-dim backends (e.g. Ollama) on an empty DB
-            embedder.embed(["memtree identity probe"])
-        now = time.time()
-        # All-or-nothing: a half-migrated db would mix two vector spaces while
-        # still claiming one (model, dim) identity.
-        with immediate(self.con):
-            for r, v in zip(rows, vecs):
-                self.con.execute(
-                    "UPDATE memories SET embedding=?, model=?, dim=? WHERE id=?",
-                    (_encode(v), embedder.model, embedder.dim, r["id"]),
-                )
-                self.con.execute(
-                    "INSERT INTO history(id,mid,event,old_text,new_text,ts) VALUES(?,?,?,?,?,?)",
-                    (uuid.uuid4().hex, r["id"], "reembed", None, None, now),
-                )
-            self.con.execute(
-                "INSERT INTO meta(key,value) VALUES('embedder',?) "
-                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                (f"{embedder.model}:{embedder.dim}",),
+        (embeddings are an index artifact, not content — no supersede needed).
+
+        Never onto a stub that merely stands in for a missing backend: that would
+        downgrade the store because of an install problem, and MCP exposes this."""
+        missing = getattr(embedder, "fallback_for", None)
+        if missing:
+            raise MemTreeError(
+                f"refusing to re-embed onto the offline stub: {missing!r} is unavailable and "
+                "the stub is only standing in for it. Install that backend, or set "
+                "MEMTREE_EMBED=stub to choose the stub on purpose"
             )
-        return len(rows)
+        vecs: dict[str, list[float]] = {}  # memory id -> its new vector
+        while True:
+            # Running the model is slow, so it happens unlocked; go round again for
+            # whatever other processes added in the meantime.
+            todo = self._texts_except(vecs)
+            if todo:
+                new = embedder.embed(list(todo.values()))
+                vecs = {**vecs, **dict(zip(todo, new, strict=True))}
+                continue
+            if not embedder.dim:  # lazy-dim backends (e.g. Ollama) on an empty DB
+                embedder.embed(["memtree identity probe"])
+            with immediate(self.con):
+                if self._texts_except(vecs):
+                    continue  # one slipped in before the lock: embed it, then try again
+                self._write_vectors(vecs, embedder.model, embedder.dim)
+            return len(vecs)
+
+    def _texts_except(self, done: dict[str, list[float]]) -> dict[str, str]:
+        rows = self.con.execute("SELECT id, text FROM memories ORDER BY ts")
+        return {r["id"]: r["text"] for r in rows if r["id"] not in done}
+
+    def _write_vectors(self, vecs: dict[str, list[float]], model: str, dim: int) -> None:
+        """Caller owns the transaction. All-or-nothing: a half-migrated db would mix
+        two vector spaces while still claiming one (model, dim) identity."""
+        now = time.time()
+        for mid, vec in vecs.items():
+            self.con.execute(
+                "UPDATE memories SET embedding=?, model=?, dim=? WHERE id=?",
+                (_encode(vec), model, dim, mid),
+            )
+            self.con.execute(
+                "INSERT INTO history(id,mid,event,old_text,new_text,ts) VALUES(?,?,?,?,?,?)",
+                (uuid.uuid4().hex, mid, "reembed", None, None, now),
+            )
+        self.con.execute(
+            "INSERT INTO meta(key,value) VALUES('embedder',?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (f"{model}:{dim}",),
+        )
 
     def embedder_identity(self) -> Optional[str]:
         row = self.con.execute("SELECT value FROM meta WHERE key='embedder'").fetchone()

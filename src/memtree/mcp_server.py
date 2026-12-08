@@ -5,6 +5,7 @@ project's DB — the model cannot name one. Result rows serialize to TOON."""
 from __future__ import annotations
 
 import json
+import os
 import sys
 from typing import Optional
 
@@ -276,8 +277,20 @@ def handle(req: object) -> Optional[dict]:
     return {"jsonrpc": "2.0", "id": rid, "result": result}
 
 
+def _pin_project() -> None:
+    """Bind once and stay bound: renaming the folder mid-session must not move a
+    running server to another store. While nothing can be bound (an older store is
+    in the way, say), each tool call reports why and the next request tries again."""
+    try:
+        os.environ["MEMTREE_PROJECT"] = host_project()
+    except (MemTreeError, OSError):  # OSError: the launch folder was deleted
+        pass
+
+
 def serve() -> None:
+    _pin_project()
     for line in sys.stdin:
+        _pin_project()
         line = line.strip()
         if not line:
             continue

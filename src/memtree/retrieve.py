@@ -57,6 +57,9 @@ def search(
     qvec = embedder.embed([query])[0]
 
     semantic = {i: max(0.0, s) for i, s in store.vector_candidates(qvec, of, tier=tier, at=at)}
+    # After embedding (Ollama only knows its dim then) and after reading the vectors
+    # (so a re-embed by another process cannot slip in between check and read).
+    store.check_identity(embedder.model, embedder.dim)
     mid, steep = get_bm25_params(query)
     bm25 = {
         i: normalize_bm25(s, mid, steep)

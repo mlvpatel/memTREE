@@ -1,8 +1,14 @@
 import io
 import json
 import os
+import re
 
+import pytest
+
+from memtree.core import MemTree
+from memtree.errors import ProjectNameError
 from memtree.mcp_server import UNTRUSTED, handle, serve
+from memtree.project import host_project
 
 
 def _call(name: str, args: dict, i: int = 1) -> dict:
@@ -67,6 +73,53 @@ def test_model_cannot_open_another_project(monkeypatch):
     )
     assert r["result"].get("isError") is True
     assert "bound_here" in r["result"]["content"][0]["text"]
+
+
+def test_server_stays_on_the_store_it_started_with(monkeypatch, tmp_path, capsys):
+    """Renaming or moving the project folder mid-session must not switch the
+    running server to another, empty store."""
+    before, after = tmp_path / "app", tmp_path / "app-renamed"
+    before.mkdir()
+    monkeypatch.chdir(before)
+    stats = {"id": 1, "method": "tools/call", "params": {"name": "memory_stats", "arguments": {}}}
+
+    def host():
+        yield json.dumps(stats)
+        before.rename(after)  # the process's working directory now has a new path
+        yield json.dumps(stats)
+
+    monkeypatch.setattr("sys.stdin", host())
+    serve()
+    replies = [json.loads(line)["result"] for line in capsys.readouterr().out.splitlines()]
+    first, second = (json.loads(r["content"][0]["text"])["project"] for r in replies)
+    assert first == second
+
+
+def test_server_is_pinned_once_a_refused_folder_is_settled(monkeypatch, tmp_path, capsys):
+    """Startup can fail to bind (an older store is in the way). When the user
+    settles it while the server runs, the server must stay on that store too."""
+    with MemTree("app") as older:
+        older.add("from before stores were per-folder")
+    before, after = tmp_path / "work" / "app", tmp_path / "work" / "app-renamed"
+    before.mkdir(parents=True)
+    monkeypatch.chdir(before)
+    stats = {"id": 1, "method": "tools/call", "params": {"name": "memory_stats", "arguments": {}}}
+
+    def host():
+        yield json.dumps(stats)  # refused
+        with pytest.raises(ProjectNameError) as refused:
+            host_project()
+        MemTree(re.search(r"new-db --project ([\w.-]+)", str(refused.value)).group(1)).close()
+        yield json.dumps(stats)
+        before.rename(after)
+        yield json.dumps(stats)
+
+    monkeypatch.setattr("sys.stdin", host())
+    serve()
+    replies = [json.loads(line)["result"] for line in capsys.readouterr().out.splitlines()]
+    assert replies[0]["isError"] is True
+    settled, renamed = (json.loads(r["content"][0]["text"])["project"] for r in replies[1:])
+    assert settled == renamed
 
 
 def test_retrieved_memory_is_framed_as_data(monkeypatch):

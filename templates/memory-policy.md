@@ -2,8 +2,8 @@
 
 MCP only gives an agent the *ability* to read/write memory; it will not use it
 unless told to. Paste the block below into a project's agent rules so **any** LLM/IDE
-uses memTREE automatically. Replace `<PROJECT>` with a short slug for that repo
-(e.g. `avengeressemble`) — that string is the isolation key; keep it stable.
+uses memTREE automatically. The server is already bound to one project when it starts
+(see SETUP.md), so the agent never names one.
 
 Where each tool reads project rules:
 - **Claude Code / Claude Desktop** → `CLAUDE.md`
@@ -15,8 +15,8 @@ Where each tool reads project rules:
 ---
 ## Memory (memTREE)
 
-This project has long-term memory via the `memtree` MCP server. Memory project id: **`<PROJECT>`**.
-Pass `project: "<PROJECT>"` on every memory call.
+This project has long-term memory via the `memtree` MCP server. The server already knows which
+project this is: never pass a `project` argument.
 
 - **Before starting a task**, call `memory_search` with the user's goal to recall prior
   decisions, preferences, and constraints. If it returns "(no memory)", just proceed.

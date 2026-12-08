@@ -4,6 +4,8 @@
 
 Audit-gap upgrade (no release yet):
 
+- **P0** MCP servers bound by launch folder get one store **per folder path**; same-named folders used to share one. Stores are now `<folder>-<hash>.db`. If an older `<folder>.db` holds memories, the server refuses and says how to choose.
+- **P0** Searching a store with a different embedder is an error instead of "(no memory)"; `reembed` refuses a stub standing in for a missing backend.
 - **P0** Concurrent first-write embedder identity uses `INSERT … ON CONFLICT DO NOTHING` then re-read.
 - **P1** One egress gate (`assert_endpoint_allowed`) for embed + LLM; `MEMTREE_EMBED_URL` / `MEMTREE_LLM_ENDPOINT` aliases; redirects disabled.
 - **P1** `endpoint_is_local` trusts loopback + RFC1918 + Tailscale CGNAT + IPv6 ULA only — not IMDS / `*.local`.
