@@ -15,6 +15,14 @@ class TimestampError(MemTreeError):
     pass
 
 
+class FactOrderError(MemTreeError):
+    """A fact older than the newest one for its subject+predicate, which began at `newest`."""
+
+    def __init__(self, message: str, newest: float) -> None:
+        super().__init__(message)
+        self.newest = newest
+
+
 class DimensionMismatchError(MemTreeError):
     pass
 

@@ -25,7 +25,7 @@ project this is: never pass a `project` argument.
   with a factual, self-contained sentence and a short `source`. Do this without being asked.
 - **For facts that change over time** (current status/owner/value), use `memory_fact`
   (subject, predicate, object) so new values supersede old ones and history is kept;
-  read them back with `memory_recall` (add `at` for as-of).
+  `memory_search` finds them, `memory_recall` looks one up exactly (add `at` for as-of).
 - **Never** store secrets, tokens, passwords, or keys. (memTREE redacts as a backstop —
   don't rely on it.)
 - Never invent memories; record only what was actually stated or decided.

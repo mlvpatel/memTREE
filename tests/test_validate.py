@@ -95,6 +95,6 @@ def test_valid_timestamps_still_accepted():
         mt.set_fact("user", "lives_in", "Berlin", at=now + 86_400 * 365)  # future is legal
         facts = mt.recall_facts(subject="user", predicate="lives_in", at=now + 86_400 * 400)
         assert [f["object"] for f in facts] == ["Berlin"]
-        assert mt.stats()["total"] == 1
+        assert mt.stats()["total"] == 3  # the note, plus the memory each fact is stated by
     finally:
         mt.close()

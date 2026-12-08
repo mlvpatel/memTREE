@@ -88,7 +88,7 @@ def _older_store(kind: str, tmp_path: Path) -> None:
         (tmp_path / "notes.db").write_bytes(b"not a database")
         return
     with MemTree("notes") as mt:
-        mt.set_fact("api", "host", "Hetzner")
+        mt.kg.set_fact("api", "host", "Hetzner")  # an edge with no memory beside it
 
 
 @pytest.mark.parametrize("kind", ["facts only", "unreadable"])

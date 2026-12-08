@@ -8,12 +8,12 @@ import sys
 from typing import Optional
 
 from .config import get_profile
-from .consolidate import consolidate
+from .consolidate import consolidate, record_fact
 from .errors import MemTreeError
 from .factory import make_embedder, make_llm, make_reranker
 from .kg import KnowledgeGraph, kg_boost_fn
 from .llm import as_callable
-from .redact import redact, scrub_warn
+from .redact import redact, scrub_fact, scrub_warn
 from .retrieve import RetrievalResult, search
 from .serialize import serialize
 from .store import TIERS, Record, Store
@@ -89,7 +89,7 @@ class MemTree:
             return self.kg.invalidate_predicate(predicate) > 0
         if not mid:
             raise MemTreeError("forget requires an id or predicate")
-        return self.store.invalidate(mid)
+        return self.kg.forget_memory(mid)  # and the facts it states
 
     def purge(self, mid: str) -> bool:
         """Hard-remove one memory's text everywhere (audited). Use `forget` for
@@ -111,12 +111,15 @@ class MemTree:
         at: Optional[float] = None,
         source: Optional[str] = None,
     ) -> None:
-        """Assert subject-predicate-object, superseding any prior value (keep both)."""
-        subject = scrub_warn(subject, label="subject") or ""
-        predicate = scrub_warn(predicate, label="predicate") or ""
-        obj = scrub_warn(obj, label="object") or ""
+        """Assert subject-predicate-object, superseding any prior value (keep both).
+        `recall_facts` and `search` both see the new value and stop seeing the old."""
+        fact = scrub_fact(subject, predicate, obj)
+        if fact != (subject, predicate, obj):
+            print("memTREE: redacted a secret in a fact before storing", file=sys.stderr)
         source = scrub_warn(source, label="source")
-        self.kg.set_fact(subject, predicate, obj, at=at, source_id=source)
+        record_fact(
+            self.store, self.embedder, self.kg, fact, text=" ".join(fact), source=source, at=at
+        )
 
     def recall_facts(
         self,

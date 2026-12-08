@@ -120,6 +120,21 @@ def _enable_wal(con: sqlite3.Connection) -> None:
         raise last
 
 
+def retire_memory(con: sqlite3.Connection, mid: str, at: float) -> bool:
+    """Supersede one memory, audited; False if it is unknown or already retired.
+    Caller owns the transaction."""
+    cur = con.execute(
+        "UPDATE memories SET invalid_at=? WHERE id=? AND invalid_at IS NULL", (at, mid)
+    )
+    if not cur.rowcount:
+        return False
+    con.execute(
+        "INSERT INTO history(id,mid,event,old_text,new_text,ts) VALUES(?,?,?,?,?,?)",
+        (uuid.uuid4().hex, mid, "invalidate", None, None, at),
+    )
+    return True
+
+
 class Store:
     def __init__(self, project: str):
         self.project = project
@@ -183,67 +198,95 @@ class Store:
         entities: Optional[list] = None,
         source: Optional[str] = None,
         valid_from: Optional[float] = None,
+        invalid_at: Optional[float] = None,
         ts: Optional[float] = None,
     ) -> str:
-        if embedding is not None and dim is not None and len(embedding) != dim:
-            raise DimensionMismatchError(f"embedding length {len(embedding)} != declared dim {dim}")
+        """Store one memory. With `invalid_at` it is history from the start: only an
+        as-of read finds it."""
         # Validate BEFORE taking any lock: a bad value never reaches SQL, and a
         # refusal cannot leave a transaction open.
         valid_from = validate_at(valid_from, field="valid_from")
+        invalid_at = validate_at(invalid_at, field="invalid_at")
         ts = validate_at(ts, field="ts")
+        self.admit(embedding, model, dim)
+        with immediate(self.con):
+            return self.insert(
+                text,
+                tier=tier,
+                embedding=embedding,
+                model=model,
+                dim=dim,
+                entities=entities,
+                source=source,
+                valid_from=valid_from,
+                invalid_at=invalid_at,
+                ts=ts,
+            )
+
+    def admit(
+        self, embedding: Optional[list[float]], model: Optional[str], dim: Optional[int]
+    ) -> None:
+        """What must hold before the write lock is taken: the vector has the size it
+        claims, and the store accepts this embedder (the first write sets it)."""
+        if embedding is not None and dim is not None and len(embedding) != dim:
+            raise DimensionMismatchError(f"embedding length {len(embedding)} != declared dim {dim}")
         self.ensure_identity(model, dim)
+
+    def insert(
+        self,
+        text: str,
+        *,
+        tier: str,
+        embedding: Optional[list[float]],
+        model: Optional[str],
+        dim: Optional[int],
+        entities: Optional[list],
+        source: Optional[str],
+        valid_from: Optional[float],
+        ts: Optional[float],
+        invalid_at: Optional[float] = None,
+    ) -> str:
+        """`add` for a caller that already holds the write transaction (after `admit`),
+        so the memory lands together with whatever else that caller writes. Row, index
+        entry and audit row are one fact about the world: all land or none do."""
+        if model is not None and dim is not None:
+            # Again, under the lock: another process may have re-embedded the
+            # store since, and this vector could then never be found.
+            self.check_identity(model, dim)
         mid = uuid.uuid4().hex
         now = time.time()
         vf = now if valid_from is None else valid_from
         t = now if ts is None else ts
-        # Row, index entry and audit row are one fact about the world: all three
-        # land or none do, and a failure rolls back instead of leaving the write
-        # lock held against every other connection.
-        with immediate(self.con):
-            if model is not None and dim is not None:
-                # Again, under the lock: another process may have re-embedded the
-                # store since, and this vector could then never be found.
-                self.check_identity(model, dim)
-            self.con.execute(
-                "INSERT INTO memories"
-                "(id,project,tier,text,embedding,model,dim,entities,valid_from,invalid_at,source,ts)"
-                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-                (
-                    mid,
-                    self.project,
-                    tier,
-                    text,
-                    _encode(embedding),
-                    model,
-                    dim,
-                    json.dumps(entities or []),
-                    vf,
-                    None,
-                    source,
-                    t,
-                ),
-            )
-            self.con.execute("INSERT INTO memories_fts(mid,text) VALUES(?,?)", (mid, text))
-            self.con.execute(
-                "INSERT INTO history(id,mid,event,old_text,new_text,ts) VALUES(?,?,?,?,?,?)",
-                (uuid.uuid4().hex, mid, "add", None, text, t),
-            )
+        self.con.execute(
+            "INSERT INTO memories"
+            "(id,project,tier,text,embedding,model,dim,entities,valid_from,invalid_at,source,ts)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                mid,
+                self.project,
+                tier,
+                text,
+                _encode(embedding),
+                model,
+                dim,
+                json.dumps(entities or []),
+                vf,
+                invalid_at,
+                source,
+                t,
+            ),
+        )
+        self.con.execute("INSERT INTO memories_fts(mid,text) VALUES(?,?)", (mid, text))
+        self.con.execute(
+            "INSERT INTO history(id,mid,event,old_text,new_text,ts) VALUES(?,?,?,?,?,?)",
+            (uuid.uuid4().hex, mid, "add", None, text, t),
+        )
         return mid
 
     def invalidate(self, mid: str, *, at: Optional[float] = None) -> bool:
         at = validate_at(at)
-        at = time.time() if at is None else at
         with immediate(self.con):
-            cur = self.con.execute(
-                "UPDATE memories SET invalid_at=? WHERE id=? AND invalid_at IS NULL", (at, mid)
-            )
-            if not cur.rowcount:
-                return False
-            self.con.execute(
-                "INSERT INTO history(id,mid,event,old_text,new_text,ts) VALUES(?,?,?,?,?,?)",
-                (uuid.uuid4().hex, mid, "invalidate", None, None, at),
-            )
-        return True
+            return retire_memory(self.con, mid, time.time() if at is None else at)
 
     def purge(self, mid: str) -> bool:
         """Remove every copy of one memory's text — the ONE audited exception to
@@ -274,6 +317,7 @@ class Store:
             # its segments until they are merged.
             self.con.execute("INSERT INTO memories_fts(memories_fts) VALUES('optimize')")
             self.con.execute("UPDATE edges SET source_id=NULL WHERE source_id=?", (mid,))
+            self.con.execute("UPDATE memories SET source=NULL WHERE source=?", (mid,))
             self.con.execute("UPDATE history SET old_text=NULL, new_text=NULL WHERE mid=?", (mid,))
             self.con.execute(
                 "INSERT INTO history(id,mid,event,old_text,new_text,ts) VALUES(?,?,?,?,?,?)",

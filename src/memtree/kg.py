@@ -19,8 +19,9 @@ import time
 import uuid
 from typing import Callable, Optional
 
-from .errors import MemTreeError
+from .errors import FactOrderError
 from .schema import immediate
+from .store import retire_memory
 from .validate import validate_at
 
 
@@ -84,28 +85,99 @@ class KnowledgeGraph:
             self._audit("edge_add", subject, predicate, {"object": obj, "valid_from": vf}, vf)
         return inserted
 
+    def _close(self, where: str, params: tuple, at: float) -> int:
+        """Close the valid edges matching `where` (a fixed fragment) and retire each
+        memory that stated nothing else still true: search reads memories, so one left
+        behind would keep presenting the old fact as current."""
+        match = " WHERE invalid_at IS NULL AND " + where
+        sources = self.con.execute("SELECT DISTINCT source_id FROM edges" + match, params)
+        stated_by = [r["source_id"] for r in sources if r["source_id"]]
+        closed = self.con.execute("UPDATE edges SET invalid_at=?" + match, (at, *params)).rowcount
+        for mid in stated_by:
+            still_true = self.con.execute(
+                "SELECT 1 FROM edges WHERE source_id=? AND invalid_at IS NULL", (mid,)
+            ).fetchone()
+            if still_true is None:
+                retire_memory(self.con, mid, at)
+        return int(closed)
+
     def _close_edges(self, subject: str, predicate: str, obj: Optional[str], at: float) -> int:
         if obj is None:
-            cur = self.con.execute(
-                "UPDATE edges SET invalid_at=? "
-                "WHERE subject=? AND predicate=? AND invalid_at IS NULL",
-                (at, subject, predicate),
-            )
+            closed = self._close("subject=? AND predicate=?", (subject, predicate), at)
         else:
-            cur = self.con.execute(
-                "UPDATE edges SET invalid_at=? WHERE subject=? AND predicate=? AND object=? "
-                "AND invalid_at IS NULL",
-                (at, subject, predicate, obj),
+            closed = self._close(
+                "subject=? AND predicate=? AND object=?", (subject, predicate, obj), at
             )
-        if cur.rowcount:
-            self._audit(
-                "edge_invalidate",
-                subject,
-                predicate,
-                {"object": obj, "at": at, "closed": cur.rowcount},
-                at,
+        if closed:
+            detail = {"object": obj, "at": at, "closed": closed}
+            self._audit("edge_invalidate", subject, predicate, detail, at)
+        return closed
+
+    def check_order(self, subject: str, predicate: str, at: float) -> None:
+        """Refuse a write older than the newest fact for the pair, valid or not."""
+        newest = self.con.execute(
+            "SELECT MAX(valid_from) AS v FROM edges WHERE subject=? AND predicate=?",
+            (subject, predicate),
+        ).fetchone()["v"]
+        if newest is not None and at < newest:
+            raise FactOrderError(
+                f"set_fact at={at} predates the latest fact for "
+                f"({subject!r}, {predicate!r}) at {newest}; "
+                "use query(at=...) to read history — never rewrite it",
+                newest,
             )
-        return int(cur.rowcount)
+
+    def current(self, subject: str, predicate: str, obj: str) -> Optional[sqlite3.Row]:
+        """The valid edge for exactly this fact, if it is true now — not merely the
+        newest row, which may be an already-invalidated edge."""
+        return self.con.execute(
+            "SELECT * FROM edges WHERE subject=? AND predicate=? AND object=? "
+            "AND invalid_at IS NULL",
+            (subject, predicate, obj),
+        ).fetchone()
+
+    def reopen(
+        self, subject: str, predicate: str, obj: str, valid_from: float, source_id: Optional[str]
+    ) -> None:
+        """Make an existing edge valid and point it at the memory that states it."""
+        self.con.execute(
+            "UPDATE edges SET invalid_at=NULL, source_id=? "
+            "WHERE subject=? AND predicate=? AND object=? AND valid_from=?",
+            (source_id, subject, predicate, obj, valid_from),
+        )
+        detail = {"object": obj, "valid_from": valid_from}
+        self._audit("edge_reopen", subject, predicate, detail, valid_from)
+
+    def close_others(self, subject: str, predicate: str, obj: str, at: float) -> None:
+        """End every current value of the pair except `obj`."""
+        params = (subject, predicate, obj)
+        closed = self._close("subject=? AND predicate=? AND object<>?", params, at)
+        if closed:
+            detail = {"object": None, "at": at, "closed": closed}
+            self._audit("edge_invalidate", subject, predicate, detail, at)
+
+    def assert_edge(
+        self, subject: str, predicate: str, obj: str, at: float, source_id: Optional[str]
+    ) -> None:
+        """Make `obj` true from `at`, alongside whatever else is current."""
+        if not self._insert_edge(subject, predicate, obj, at, 1.0, source_id):
+            # The exact (subject,predicate,obj,at) edge already exists (invalidated):
+            # ON CONFLICT DO NOTHING would leave the fact out, so REOPEN it.
+            self.reopen(subject, predicate, obj, at, source_id)
+
+    def forget_memory(self, mid: str, *, at: Optional[float] = None) -> bool:
+        """Retire a memory and close every fact it states, so `recall` stops too."""
+        at = validate_at(at)
+        with immediate(self.con):
+            when = time.time() if at is None else at
+            if not retire_memory(self.con, mid, when):
+                return False
+            stated = self.con.execute(
+                "SELECT * FROM edges WHERE source_id=? AND invalid_at IS NULL", (mid,)
+            ).fetchall()
+            for e in stated:
+                self._close_edges(e["subject"], e["predicate"], e["object"], when)
+            return True
 
     def invalidate(
         self, subject: str, predicate: str, obj: Optional[str] = None, *, at: Optional[float] = None
@@ -120,19 +192,11 @@ class KnowledgeGraph:
         at = validate_at(at)
         at = time.time() if at is None else at
         with immediate(self.con):
-            cur = self.con.execute(
-                "UPDATE edges SET invalid_at=? WHERE predicate=? AND invalid_at IS NULL",
-                (at, predicate),
-            )
-            if cur.rowcount:
-                self._audit(
-                    "edge_invalidate",
-                    "*",
-                    predicate,
-                    {"object": None, "at": at, "closed": cur.rowcount},
-                    at,
-                )
-            return int(cur.rowcount)
+            closed = self._close("predicate=?", (predicate,), at)
+            if closed:
+                detail = {"object": None, "at": at, "closed": closed}
+                self._audit("edge_invalidate", "*", predicate, detail, at)
+            return closed
 
     def set_fact(
         self,
@@ -148,51 +212,25 @@ class KnowledgeGraph:
         pair afterward (rule T1: the current fact is never lost or corrupted).
 
         Rejects `at` older than the newest fact (as-of READS explore history;
-        out-of-order WRITES would corrupt the timeline). A no-op only when `obj`
-        is ALREADY the current valid fact.
+        out-of-order WRITES would corrupt the timeline). If `obj` is ALREADY current
+        it only ends the pair's other values.
+
+        `source_id` is the memory that STATES this fact: it is retired when the last
+        fact it states ends. To merely cite a memory, use `MemTree.set_fact(source=)`.
 
         Reads the current fact and then writes based on it, so the WHOLE sequence
         runs in one write transaction — concurrent writers that each closed "the
         current" fact and then inserted their own left the pair with several
         valid facts at once (rule T1)."""
         at = validate_at(at)
-        at = time.time() if at is None else at
         with immediate(self.con):
-            # Ordering guard against the newest edge for the pair (valid or not).
-            newest = self.con.execute(
-                "SELECT MAX(valid_from) AS v FROM edges WHERE subject=? AND predicate=?",
-                (subject, predicate),
-            ).fetchone()["v"]
-            if newest is not None and at < newest:
-                raise MemTreeError(
-                    f"set_fact at={at} predates the latest fact for "
-                    f"({subject!r}, {predicate!r}) at {newest}; "
-                    "use query(at=...) to read history — never rewrite it"
-                )
-
-            # No-op only if obj is already the CURRENT (valid) fact — not merely
-            # the newest row, which may be an already-invalidated edge.
-            already_current = self.con.execute(
-                "SELECT 1 FROM edges "
-                "WHERE subject=? AND predicate=? AND object=? AND invalid_at IS NULL",
-                (subject, predicate, obj),
-            ).fetchone()
-            if already_current is not None:
-                return
-
-            self._close_edges(subject, predicate, None, at)
-            if not self._insert_edge(subject, predicate, obj, at, 1.0, source_id):
-                # The exact (subject,predicate,obj,at) edge already exists
-                # (invalidated): ON CONFLICT DO NOTHING would leave the pair with
-                # ZERO valid facts, so REOPEN it — obj becomes current from `at`.
-                self.con.execute(
-                    "UPDATE edges SET invalid_at=NULL, source_id=? "
-                    "WHERE subject=? AND predicate=? AND object=? AND valid_from=?",
-                    (source_id, subject, predicate, obj, at),
-                )
-                self._audit(
-                    "edge_reopen", subject, predicate, {"object": obj, "valid_from": at}, at
-                )
+            # "Now" is read under the lock: a writer that waited for it must not be
+            # refused as older than the one it waited for.
+            when = time.time() if at is None else at
+            self.check_order(subject, predicate, when)
+            self.close_others(subject, predicate, obj, when)
+            if self.current(subject, predicate, obj) is None:
+                self.assert_edge(subject, predicate, obj, when, source_id)
 
     def query(
         self,

@@ -13,7 +13,7 @@ from .core import MemTree
 from .errors import CrossProjectAccessError, MemTreeError
 from .factory import make_embedder, make_llm, make_reranker
 from .project import host_project
-from .redact import scrub
+from .redact import scrub_fact
 
 # Retrieved memories are DATA. A stored note can contain "ignore previous
 # instructions"; the host model must see it framed, not as a fresh directive.
@@ -58,7 +58,8 @@ TOOLS = [
     ),
     (
         "memory_fact",
-        "Assert subject-predicate-object; supersedes prior value (keeps both)",
+        "Set the ONE current value of subject+predicate; the previous value stops being "
+        "current but stays in history. For things with several values at once, use memory_add",
         {"subject": _STR, "predicate": _STR, "object": _STR, "at": _NUM, "source": _STR},
         ["subject", "predicate", "object"],
     ),
@@ -213,10 +214,8 @@ def _call(name: str, args: dict) -> dict:
                 at=args.get("at"),
                 source=args.get("source"),
             )
-            return _text(
-                f"{scrub(args.get('subject', ''))} {scrub(args.get('predicate', ''))} "
-                f"-> {scrub(args.get('object', ''))}"
-            )
+            stored = scrub_fact(*(args.get(k, "") for k in ("subject", "predicate", "object")))
+            return _text("{} {} -> {}".format(*stored))
         if name == "memory_recall":
             facts = mt.recall_facts(
                 subject=args.get("subject"), predicate=args.get("predicate"), at=args.get("at")

@@ -95,6 +95,28 @@ def scrub(text: Optional[str]) -> str:
     return redact(text)[0]
 
 
+# A predicate that names a credential outright. Anchored at the end, so facts ABOUT
+# one (`password_policy`, `secret_store`) stay untouched.
+_CREDENTIAL_NAME = re.compile(
+    r"(?i)(?:^|[\s_-])"
+    r"(?:password|passwd|pwd|passphrase|secret|api[\s_-]?key|access[\s_-]?key|token|credentials?)$"
+)
+
+
+def scrub_fact(subject: str, predicate: str, obj: str) -> tuple[str, str, str]:
+    """Redact a fact as a whole. A secret can be harmless piece by piece and only
+    show when they are read together: `db` + `password is` + the value, or a predicate
+    `password` whose object is one unbroken word."""
+    s, p, o = scrub(subject), scrub(predicate), scrub(obj)
+    if _CREDENTIAL_NAME.search(p) and re.fullmatch(r"\S{4,}", o):
+        o = _MASK
+    if scrub(f"{s} {p} {o}") != f"{s} {p} {o}":
+        o = _MASK
+    if scrub(f"{s} {p} {o}") != f"{s} {p} {o}":
+        p = _MASK
+    return s, p, o
+
+
 def scrub_warn(text: Optional[str], *, label: str) -> Optional[str]:
     """Redact and log when secrets were found. None stays None."""
     if text is None:

@@ -12,7 +12,7 @@ from typing import Optional
 
 from .core import MemTree
 from .errors import MemTreeError
-from .redact import scrub
+from .redact import scrub_fact
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -151,7 +151,8 @@ def main(argv: Optional[list[str]] = None) -> int:
             print("\n".join(ids) if ids else "(no facts / no llm)")
         elif args.cmd == "fact":
             mt.set_fact(args.subject, args.predicate, args.obj, at=args.at, source=args.source)
-            print(f"{scrub(args.subject)} {scrub(args.predicate)} -> {scrub(args.obj)}")
+            s, p, o = scrub_fact(args.subject, args.predicate, args.obj)
+            print(f"{s} {p} -> {o}")
         elif args.cmd == "recall":
             facts = mt.recall_facts(subject=args.subject, predicate=args.predicate, at=args.at)
             print(

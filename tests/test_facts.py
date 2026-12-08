@@ -1,8 +1,17 @@
 """Temporal KG surfaces: core supersede/as-of + CLI + MCP parity (rules T1/T4)."""
 
+import contextlib
+import json
 import os
+import random
+from concurrent.futures import ThreadPoolExecutor
+
+import pytest
+
 from memtree.cli import main
+from memtree.consolidate import consolidate
 from memtree.core import MemTree
+from memtree.errors import MemTreeError
 from memtree.mcp_server import handle
 
 
@@ -55,3 +64,242 @@ def test_mcp_fact_tools():
         ]["tools"]
     ]
     assert {"memory_fact", "memory_recall", "memory_timeline"} <= set(names)
+
+
+# --- search and recall answer from the same facts (rule T1) ------------------
+# Facts and memories used to be separate: a fact was invisible to search, and a
+# corrected or forgotten one kept coming back from search as if still true.
+def _found(mt: MemTree, query: str, **kw) -> list[str]:
+    return sorted(r.text for r in mt.search(query, threshold=0.0, **kw).records)
+
+
+def _say(mt: MemTree, *facts: tuple[str, str, str], text: str = "{} {} {}", **kw) -> list[str]:
+    """Reconcile one message from which the LLM extracts exactly these facts."""
+
+    def llm(system: str, user: str) -> str:
+        return json.dumps(
+            [
+                {"subject": s, "predicate": p, "object": o, "text": text.format(s, p, o)}
+                for s, p, o in facts
+            ]
+        )
+
+    return consolidate(mt.store, mt.embedder, mt.kg, "a message", infer=True, llm=llm, **kw)
+
+
+def test_a_fact_is_found_by_search():
+    fact = {"subject": "primary database", "predicate": "is", "object": "PostgreSQL 16"}
+    _call("memory_fact", {"project": "findfact", **fact, "source": "adr-7"})
+    r = _call("memory_search", {"project": "findfact", "query": "primary database"})
+    text = r["result"]["content"][0]["text"]
+    assert "PostgreSQL 16" in text and "adr-7" in text  # with its citation
+
+
+def test_a_corrected_fact_is_no_longer_found():
+    with MemTree("correct") as mt:
+        mt.set_fact("api", "runs_on", "Fly", at=1000.0)
+        mt.set_fact("api", "runs_on", "Hetzner", at=2000.0)
+        assert _found(mt, "api runs on") == ["api runs_on Hetzner"]
+        assert _found(mt, "api runs on", at=1500.0) == ["api runs_on Fly"]  # kept as history
+
+
+def test_a_corrected_extracted_fact_is_no_longer_found():
+    with MemTree("correct_llm") as mt:
+        _say(mt, ("api", "runs_on", "Fly"))
+        _say(mt, ("api", "runs_on", "Hetzner"))
+        assert _found(mt, "api runs on") == ["api runs_on Hetzner"]
+
+
+def test_repeating_a_fact_leaves_no_copy_behind_when_it_changes():
+    with MemTree("repeat") as mt:
+        first = _say(mt, ("api", "runs_on", "Fly"))
+        assert _say(mt, ("api", "runs_on", "Fly"), text="{} is hosted: {} {}") == first
+        mt.set_fact("api", "runs_on", "Fly")
+        assert mt.stats()["active"] == 1  # one fact, one memory
+        mt.set_fact("api", "runs_on", "Hetzner")
+        assert _found(mt, "api Fly Hetzner") == ["api runs_on Hetzner"]
+
+
+def test_values_stated_together_do_not_replace_each_other():
+    with MemTree("together") as mt:
+        mt.set_fact("Alice", "speaks", "German")
+        _say(mt, ("Alice", "speaks", "French"), ("Alice", "speaks", "Italian"))
+        assert _found(mt, "Alice speaks") == ["Alice speaks French", "Alice speaks Italian"]
+        assert {f["object"] for f in mt.recall_facts(subject="Alice")} == {"French", "Italian"}
+
+        _say(mt, ("Alice", "speaks", "French"))  # restating one says nothing about the other
+        assert _found(mt, "Alice speaks") == ["Alice speaks French", "Alice speaks Italian"]
+        mt.set_fact("Alice", "speaks", "French")  # setting THE value does
+        assert _found(mt, "Alice speaks") == ["Alice speaks French"]
+        assert [f["object"] for f in mt.recall_facts(subject="Alice")] == ["French"]
+
+
+def test_forgetting_a_predicate_hides_it_from_search():
+    with MemTree("forget_pred") as mt:
+        mt.set_fact("api", "runs_on", "Fly")
+        mt.set_fact("api", "owner", "Dana")
+        assert mt.forget(predicate="runs_on") is True
+        assert _found(mt, "api runs on owner") == ["api owner Dana"]
+
+
+def test_forgetting_the_memory_forgets_the_fact():
+    """Search shows a fact's id, so that is what a model will pass to forget."""
+    with MemTree("forget_id") as mt:
+        mt.set_fact("api", "runs_on", "Fly")
+        (hit,) = mt.search("api runs on", threshold=0.0).records
+        assert mt.forget(hit.id) is True
+        assert mt.recall_facts(subject="api") == []
+        mt.set_fact("api", "runs_on", "Fly")  # true again: both come back
+        assert _found(mt, "api runs on") == ["api runs_on Fly"]
+        assert len(mt.recall_facts(subject="api")) == 1
+
+
+def test_a_refused_fact_leaves_no_memory():
+    with MemTree("refused") as mt:
+        mt.set_fact("api", "runs_on", "Hetzner", at=2000.0)
+        with pytest.raises(MemTreeError):
+            mt.set_fact("api", "runs_on", "Fly", at=1000.0)  # older than the current fact
+        assert mt.stats()["total"] == 1
+
+
+def test_a_memory_stays_while_any_fact_it_states_is_true():
+    with MemTree("two_facts") as mt:
+        (mid,) = mt.add("Dana moved to Milan and joined Acme")
+        mt.kg.set_fact("Dana", "lives_in", "Milan", source_id=mid)
+        mt.kg.set_fact("Dana", "works_at", "Acme", source_id=mid)
+        mt.set_fact("Dana", "works_at", "Globex")
+        assert mt.get(mid).invalid_at is None
+        mt.set_fact("Dana", "lives_in", "Rome")
+        assert mt.get(mid).invalid_at is not None
+
+
+def test_retiring_a_memory_is_audited():
+    with MemTree("audit_retire") as mt:
+        mt.set_fact("api", "runs_on", "Fly")
+        (old,) = mt.search("api runs on", threshold=0.0).records
+        mt.set_fact("api", "runs_on", "Hetzner")
+        events = mt.store.con.execute("SELECT event FROM history WHERE mid=?", (old.id,))
+        assert [e["event"] for e in events] == ["add", "invalidate"]
+
+
+def test_an_outdated_extracted_fact_is_kept_as_history_not_as_current():
+    """It is refused as a fact, and its text used to stay behind as a live memory."""
+    with MemTree("outdated") as mt:
+        mt.set_fact("Alice", "lives_in", "Rome", at=200.0)
+        _say(mt, ("Alice", "lives_in", "Turin"), at=100.0)
+        assert _found(mt, "Alice lives in") == ["Alice lives_in Rome"]
+        assert _found(mt, "Alice lives in", at=150.0) == ["Alice lives_in Turin"]
+
+
+def test_odd_types_from_the_llm_do_not_stop_the_message():
+    items = [
+        {"subject": "api", "predicate": "port", "object": 5432},
+        {"subject": ["api"], "predicate": "has", "object": {"a": 1}, "text": "an odd one"},
+        {"subject": "api", "predicate": "owner", "object": "Dana", "text": ["not", "text"]},
+    ]
+    with MemTree("odd_types") as mt:
+        llm = lambda system, user: json.dumps(items)  # noqa: E731
+        consolidate(mt.store, mt.embedder, mt.kg, "m", infer=True, llm=llm)
+        assert {f["object"] for f in mt.recall_facts(subject="api")} == {"5432", "Dana"}
+        assert "an odd one" in _found(mt, "odd one api")
+
+
+def test_a_fact_restated_after_a_purge_keeps_its_start_date():
+    with MemTree("purged") as mt:
+        mt.set_fact("api", "runs_on", "Fly", at=100.0)
+        (hit,) = mt.search("api runs on", threshold=0.0).records
+        mt.purge(hit.id)
+        mt.set_fact("api", "runs_on", "Fly", at=500.0)
+        assert len(mt.recall_facts(subject="api", at=200.0)) == 1
+        assert _found(mt, "api runs on", at=200.0) == ["api runs_on Fly"]
+
+
+SECRET = "hunter2hunter2xyz"
+
+
+@pytest.mark.parametrize(
+    "fact",
+    [
+        ("svc", "password", SECRET),
+        ("prod", "DB_PASSWORD", SECRET),
+        ("db", "password is", SECRET),
+        ("password", "=", SECRET),
+        ("api_key", ":", SECRET),
+        ("password", f"= {SECRET}", "for prod"),
+    ],
+)
+def test_a_secret_split_across_a_fact_is_redacted(fact):
+    """Each part is harmless alone, so redacting them one by one misses it (rule P5)."""
+    s, p, o = fact
+    args = {"project": "splitsecret", "subject": s, "predicate": p, "object": o}
+    reply = _call("memory_fact", args)["result"]["content"][0]["text"]
+    assert SECRET not in reply
+    with MemTree("splitsecret") as mt:
+        assert mt.stats()["edges"] == 1
+        mt.checkpoint()
+        assert SECRET.encode() not in mt.store.path.read_bytes()
+
+
+def test_a_secret_extracted_by_the_llm_is_redacted():
+    with MemTree("llmsecret") as mt:
+        _say(mt, ("svc", "password", SECRET), text="the {} uses {} {}")
+        assert mt.stats()["edges"] == 1
+        mt.checkpoint()
+        assert SECRET.encode() not in mt.store.path.read_bytes()
+
+
+@pytest.mark.parametrize(
+    "fact",
+    [
+        ("api", "secret_store", "Vault"),
+        ("svc", "api_key", "rotated monthly"),
+        ("app", "password_policy", "12 characters"),
+        ("prod", "database", "postgres://app@db.internal/main"),
+    ],
+)
+def test_facts_about_secrets_are_not_secrets(fact):
+    with MemTree("aboutsecrets") as mt:
+        mt.set_fact(*fact)
+        assert _found(mt, " ".join(fact)) == [" ".join(fact)]
+
+
+@pytest.mark.parametrize("seed", range(25))
+def test_search_and_recall_agree_after_any_sequence(seed):
+    """Every memory here states a fact, so the live memories must be exactly the
+    current facts after each step, whatever the order of events."""
+    rng = random.Random(seed)
+    clock = 1000.0
+
+    def fact() -> tuple[str, str, str]:
+        return rng.choice("ab"), rng.choice(["likes", "owns"]), rng.choice(["tea", "ink", "oak"])
+
+    with MemTree("agree") as mt:
+        for _ in range(30):
+            clock += 1
+            at = clock if rng.random() < 0.8 else rng.uniform(1000.0, clock)  # sometimes outdated
+            step = rng.choice(["set", "set", "say", "say", "forget_id", "forget_predicate"])
+            live = mt.store.con.execute("SELECT id FROM memories WHERE invalid_at IS NULL")
+            ids = sorted(r["id"] for r in live)
+            if step == "set":
+                with contextlib.suppress(MemTreeError):  # refused when outdated
+                    mt.set_fact(*fact(), at=at)
+            elif step == "say":
+                _say(mt, *(fact() for _ in range(rng.randint(1, 3))), at=at)
+            elif step == "forget_id" and ids:
+                mt.forget(rng.choice(ids))
+            elif step == "forget_predicate":
+                mt.forget(predicate=rng.choice(["likes", "owns"]))
+            facts = [f"{f['subject']} {f['predicate']} {f['object']}" for f in mt.recall_facts()]
+            assert _found(mt, "a b likes owns tea ink oak", k=99) == sorted(facts), step
+
+
+def test_concurrent_corrections_leave_one_fact_and_one_memory():
+    def correct(city: str) -> None:
+        with MemTree("concurrent") as mt:
+            mt.set_fact("user", "lives_in", city)
+
+    with ThreadPoolExecutor(8) as pool:
+        list(pool.map(correct, [f"City{i}" for i in range(24)]))
+    with MemTree("concurrent") as mt:
+        (fact,) = mt.recall_facts(subject="user")
+        assert _found(mt, "user lives in", k=50) == [f"user lives_in {fact['object']}"]

@@ -21,12 +21,12 @@ Legend for **Enforced by**: `T:` pytest · `H:` hook · `mypy` · `CI:` pipeline
 | P2 | **No telemetry, ever** — no analytics, phone-home, or usage beacons. | `CI:` import-grep · no telemetry deps |
 | P3 | Dependencies are **permissive-license only** (MIT/BSD/Apache-2.0/PSF/ISC). Optional extras (torch/NVIDIA) are not P3-clean and are not required for core CI. | `CI:` `pip-licenses` allowlist (core) |
 | P4 | Warn **and refuse** unless allowlisted before any memory leaves the machine (external LLM/embedder). Allowlisted hosts still warn. | `code` `assert_endpoint_allowed` |
-| P5 | **Never persist secrets** (API keys, tokens, private keys). Names/emails are **not** redacted — they are legitimate memory. | `H:block-sensitive-writes.sh` + runtime redactor in `add()` / `set_fact` / search |
+| P5 | **Never persist secrets** (API keys, tokens, private keys). Names/emails are **not** redacted — they are legitimate memory. A fact is redacted **as a whole**: its parts can each look harmless. | `H:block-sensitive-writes.sh` + runtime redactor in `add()` / `set_fact` / search · `T:test_a_secret_split_across_a_fact_is_redacted` |
 
 ## C. Temporal integrity
 | # | Invariant | Enforced by |
 |---|-----------|-------------|
-| T1 | **Supersede, don't overwrite**: a contradiction invalidates the old fact and adds the new — keep both. | `code` `kg.set_fact` · `T:test_kg` supersede |
+| T1 | **Supersede, don't overwrite**: a contradiction invalidates the old fact and adds the new — keep both. A fact and the memory that states it are written, retired and forgotten **together**, so `search` and `recall` never disagree about what is current. | `code` `kg.set_fact` · `consolidate.record_fact` · `T:test_kg` supersede · `T:test_a_fact_is_found_by_search` · `T:test_a_corrected_fact_is_no_longer_found` · `T:test_forgetting_the_memory_forgets_the_fact` |
 | T2 | **No hard DELETE** in write paths — only set `invalid_at`. **One exception:** the audited `purge` admin path, for content that must not survive (a secret the redactor missed). It removes every copy — row, FTS entry (plus `optimize`, or the tokens stay in the index), `history` bodies, dangling `source_id` — keeps a content-free `sha256` tombstone in `history`, then checkpoints, VACUUMs and checkpoints again (in WAL mode the rebuilt db lands in the WAL first). CLI-only with `--yes`; **never an MCP tool**, so a prompt-injected model cannot destroy memory. | `code` `DELETE` only inside `store.purge` · `T:test_no_delete_outside_the_purge_path` · `T:tests/test_purge.py` |
 | T3 | Every mutation — memories **and** KG edges — is **audited** in `history`. | `code` store+kg history writes · `T:test_kg_mutations_audited` |
 | T4 | **As-of queries** supported: retrieval can filter to facts valid at time *T*. | `code` `valid_from`/`invalid_at` filter · `T:test_kg` timeline |

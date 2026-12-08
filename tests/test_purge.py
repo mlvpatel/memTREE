@@ -92,7 +92,8 @@ def test_purge_keeps_the_fact_but_drops_the_dangling_citation():
         mt.purge(mid)
         facts = mt.recall_facts(subject="malav")
         assert len(facts) == 1 and facts[0]["object"] == "Berlin"
-        assert facts[0]["source_id"] is None  # citation would point at nothing
+        stated_by = mt.get(facts[0]["source_id"])
+        assert stated_by.source is None  # citation would point at nothing
     finally:
         mt.close()
 
