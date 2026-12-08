@@ -1,3 +1,3 @@
 # Workflow: release
-1. /test green (offline). 2. /bench meets targets. 3. Update CHANGELOG + memory/progress.md.
-4. Build the per-project Docker image + compose template (one volume/db per project). 5. Tag, conventional commit.
+Run `/release X.Y.Z` — the steps live in [.claude/skills/release/SKILL.md](../.claude/skills/release/SKILL.md)
+(checks → bench → version bump → CHANGELOG + progress → Docker image → local tag; stops before pushing).
