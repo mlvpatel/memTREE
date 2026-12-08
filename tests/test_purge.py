@@ -11,9 +11,11 @@ MCP tool, so a prompt-injected model cannot destroy memory.
 """
 
 import hashlib
+import json
 
 import pytest
 
+from memtree.consolidate import consolidate
 from memtree.core import MemTree
 from memtree.errors import MemTreeError
 from memtree.store import Store
@@ -82,6 +84,114 @@ def test_purge_erases_the_bytes_from_the_file():
         assert b"leakedsecret" not in blob.lower()
     finally:
         mt.close()
+
+
+def _in_file(mt: MemTree, text: str) -> bool:
+    mt.checkpoint()
+    return text.lower().encode() in mt.store.path.read_bytes().lower()
+
+
+def _id_of(mt: MemTree, query: str) -> str:
+    return mt.search(query, threshold=0.0).records[0].id
+
+
+@pytest.mark.parametrize("where", ["subject", "predicate", "object"])
+def test_purge_erases_the_fact_the_memory_states(where):
+    """The fact repeats the memory's text, in `edges` and in its audit rows."""
+    parts = {"subject": "deploy", "predicate": "uses", "object": "a key"} | {where: SECRET}
+    with MemTree("purge_fact") as mt:
+        mt.set_fact(parts["subject"], parts["predicate"], parts["object"])
+        mt.set_fact("deploy", "owner", "Dana")
+        mid = _id_of(mt, SECRET)
+        mt.forget(predicate=parts["predicate"])  # writes one more audit row
+        assert _in_file(mt, SECRET), "precondition: text is in the file"
+
+        assert mt.purge(mid) is True
+        assert not _in_file(mt, SECRET) and not _in_file(mt, "hunter2hunter2")
+        assert [f["object"] for f in mt.recall_facts()] == ["Dana"]  # other facts stay
+        assert mt.search("deploy owner", threshold=0.0).records[0].text == "deploy owner Dana"
+
+
+def test_purge_erases_every_copy_of_the_same_fact():
+    """A fact that was true twice has two memories, and search only shows the
+    current one: purging what you can see must not leave the one you cannot."""
+
+    def llm(system: str, user: str) -> str:
+        fact = {"subject": "deploy", "predicate": "uses", "object": SECRET}
+        return json.dumps([{**fact, "text": f"deploys rely on {SECRET}"}])
+
+    with MemTree("purge_copies") as mt:
+        consolidate(mt.store, mt.embedder, mt.kg, "m", infer=True, llm=llm)  # other wording
+        mt.set_fact("deploy", "uses", "vault")
+        mt.set_fact("deploy", "uses", SECRET)
+        mt.purge(_id_of(mt, SECRET))
+        assert not _in_file(mt, SECRET) and not _in_file(mt, "hunter2hunter2")
+        assert [e["object"] for e in mt.timeline("deploy")] == ["vault"]  # the rest of history
+
+
+def test_purge_erases_identical_notes():
+    with MemTree("purge_same") as mt:
+        (first,) = mt.add(f"deploy key {SECRET}")
+        mt.add(f"deploy key {SECRET}")
+        mt.add("deploys go out on Fridays")
+        mt.purge(first)
+        assert not _in_file(mt, SECRET)
+        assert mt.stats()["total"] == 1
+
+
+@pytest.mark.parametrize(
+    "purged,other",
+    [(("a:b", "c"), ("a", "b:c")), (("*", "c"), ("d", "c"))],
+    ids=["colon in a name", "star as a subject"],
+)
+def test_purge_leaves_the_history_of_lookalike_names_alone(purged, other):
+    """Audit rows are keyed `edge:subject:predicate`, which different names can share."""
+    with MemTree("purge_lookalike") as mt:
+        mt.set_fact(*purged, "secret thing")
+        mt.set_fact(*other, "first")
+        mt.set_fact(*other, "second")
+        mt.forget(predicate=other[1])
+        mt.set_fact(*other, "third")
+        key = f"edge:{other[0]}:{other[1]}"
+        count = "SELECT COUNT(*) FROM history WHERE mid IN (?,?) AND new_text IS NOT NULL"
+        keys = (key, f"edge:*:{other[1]}")
+        own = mt.store.con.execute(
+            count + " AND json_extract(new_text,'$.object')='secret thing'", keys
+        ).fetchone()[0]
+        before = mt.store.con.execute(count, keys).fetchone()[0]
+        mt.purge(_id_of(mt, "secret thing") if purged[1] != other[1] else _retired(mt, "secret"))
+        assert mt.store.con.execute(count, keys).fetchone()[0] == before - own
+
+
+def _retired(mt: MemTree, text: str) -> str:
+    row = mt.store.con.execute("SELECT id FROM memories WHERE text LIKE ?", (f"%{text}%",))
+    return row.fetchone()["id"]
+
+
+def test_purge_does_not_claim_success_while_bytes_remain():
+    """Another process reading the store keeps its old pages on disk."""
+    with MemTree("purge_busy") as mt, MemTree("purge_busy") as reader:
+        (mid,) = mt.add(f"deploy key {SECRET}")
+        mt.store.con.execute("PRAGMA busy_timeout=20")
+        reader.store.con.execute("BEGIN")
+        reader.store.con.execute("SELECT COUNT(*) FROM memories").fetchone()
+        with pytest.raises(MemTreeError, match="again"):
+            mt.purge(mid)
+        with pytest.raises(MemTreeError, match="in use"):
+            mt.checkpoint()  # used to say the file was safe to copy
+        reader.store.con.rollback()
+
+        assert mt.purge(mid) is True  # as the message says: the same command finishes it
+        assert not _in_file(mt, SECRET)
+
+
+def test_purging_a_fact_is_audited_without_its_text():
+    with MemTree("purge_fact_audit") as mt:
+        mt.set_fact("deploy", "uses", SECRET)
+        mt.purge(_id_of(mt, SECRET))
+        rows = mt.store.con.execute("SELECT new_text FROM history WHERE event='purge'").fetchall()
+        assert len(rows) == 2  # the memory and the fact (rule T3)
+        assert all(r["new_text"].startswith("sha256:") for r in rows)
 
 
 def test_purge_keeps_the_fact_but_drops_the_dangling_citation():

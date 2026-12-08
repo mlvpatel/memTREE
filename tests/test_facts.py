@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
+from memtree import mcp_server
 from memtree.cli import main
 from memtree.consolidate import consolidate
 from memtree.core import MemTree
@@ -191,6 +192,84 @@ def test_an_outdated_extracted_fact_is_kept_as_history_not_as_current():
         assert _found(mt, "Alice lives in", at=150.0) == ["Alice lives_in Turin"]
 
 
+FACT = {"subject": "api", "predicate": "runs_on", "object": "Hetzner", "text": "api on Hetzner"}
+NOTE = "We moved the api to Hetzner last week"
+
+
+def _reconcile(mt: MemTree, reply: str) -> list[str]:
+    llm = lambda system, user: reply  # noqa: E731
+    return consolidate(mt.store, mt.embedder, mt.kg, NOTE, infer=True, llm=llm)
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        json.dumps([FACT]),
+        f"```json\n{json.dumps([FACT], indent=2)}\n```",
+        f"Here are the facts [extracted]:\n\n{json.dumps([FACT])}\n\nLet me know!",
+        json.dumps({"facts": [FACT]}),
+        json.dumps(FACT),
+        f"<think>maybe {json.dumps([{**FACT, 'object': 'Fly'}])}?</think>\n{json.dumps([FACT])}",
+        f"{json.dumps([FACT])} (see [1], or [] if you disagree)",
+    ],
+    ids=["plain", "fence", "chatty", "in an object", "a single fact", "thinking", "footnotes"],
+)
+def test_facts_are_read_however_the_llm_wraps_them(reply):
+    with MemTree("wrapped") as mt:
+        _reconcile(mt, reply)
+        assert [f["object"] for f in mt.recall_facts(subject="api")] == ["Hetzner"]
+        assert _found(mt, "api Hetzner") == ["api on Hetzner"]
+
+
+OTHER = {"subject": "api", "predicate": "owner", "object": "Dana", "text": "api owned by Dana"}
+UNUSABLE = {
+    "cut off": json.dumps([FACT])[:-5],
+    "cut off after one fact": json.dumps([FACT, OTHER])[:-5],
+    "cut off around an inner list": '[{"subject": "api", "src": [{"text": "JUNK"}]',
+    "cut off while thinking": f"<think>maybe {json.dumps([FACT])}",
+    "two lists": f"{json.dumps([FACT])} and also {json.dumps([OTHER])}",
+    "two objects": json.dumps(FACT) + json.dumps(OTHER),
+    "two lists in an object": json.dumps({"results": [FACT], "more": [OTHER]}),
+    "an example first": f"Example: {json.dumps([OTHER])}\nAnswer: {json.dumps([FACT])}",
+    "words among facts": json.dumps([FACT, "and Dana owns it"]),
+    "text without a fact": '[{"text": "hello"}]',
+    "prose": "I could not find any JSON.",
+    "none, in prose": "I would return [] here, but I am not sure.",
+    "empty": "",
+    "a list of words": '["api", "Hetzner"]',
+    "an empty fact": "[{}]",
+    "a number": "42",
+    "endless brackets": "[" * 100_000,
+    "a wall of brackets": "word [ " * 50_000,
+    "not text": 42,
+}
+
+
+@pytest.mark.parametrize("reply", UNUSABLE.values(), ids=UNUSABLE.keys())
+def test_a_note_survives_an_unusable_llm_reply(reply):
+    """It used to be dropped, in whole or in part, without an error. Unless a reply is
+    exactly one clear answer, the note itself is the safer thing to keep."""
+    with MemTree("unusable") as mt:
+        assert len(_reconcile(mt, reply)) == 1
+        assert _found(mt, "api Hetzner") == [NOTE]
+
+
+def test_reconcile_says_what_really_happened(monkeypatch):
+    def reconcile(reply: str | None) -> str:
+        fake = type("LLM", (), {"generate": lambda self, s, u: type("R", (), {"text": reply})})
+        monkeypatch.setitem(mcp_server._shared(), "llm", fake() if reply is not None else None)
+        r = _call("memory_reconcile", {"project": "honest", "observation": NOTE})
+        return r["result"]["content"][0]["text"]
+
+    assert "1 fact" in reconcile(json.dumps([FACT]))
+    assert "as written" in reconcile("no JSON here")
+    assert "as written" in reconcile(None)  # no LLM configured: nothing was extracted
+    assert "nothing stored" in reconcile("```json\n[]\n```")  # the LLM found nothing lasting
+    with MemTree("honest") as mt:
+        mt.set_fact("api", "runs_on", "Mars", at=4_000_000_000.0)
+    assert "outdated" in reconcile(json.dumps([FACT]))  # kept as history, not as written
+
+
 def test_odd_types_from_the_llm_do_not_stop_the_message():
     items = [
         {"subject": "api", "predicate": "port", "object": 5432},
@@ -204,12 +283,12 @@ def test_odd_types_from_the_llm_do_not_stop_the_message():
         assert "an odd one" in _found(mt, "odd one api")
 
 
-def test_a_fact_restated_after_a_purge_keeps_its_start_date():
-    with MemTree("purged") as mt:
-        mt.set_fact("api", "runs_on", "Fly", at=100.0)
-        (hit,) = mt.search("api runs on", threshold=0.0).records
-        mt.purge(hit.id)
-        mt.set_fact("api", "runs_on", "Fly", at=500.0)
+def test_a_fact_from_before_the_link_is_found_once_set_again():
+    """Facts saved before every fact had a memory are edges with none beside them."""
+    with MemTree("older_fact") as mt:
+        mt.kg.set_fact("api", "runs_on", "Fly", at=100.0)
+        assert _found(mt, "api runs on") == []
+        mt.set_fact("api", "runs_on", "Fly", at=500.0)  # keeps its original start date
         assert len(mt.recall_facts(subject="api", at=200.0)) == 1
         assert _found(mt, "api runs on", at=200.0) == ["api runs_on Fly"]
 

@@ -87,6 +87,7 @@ def _to_record(row: sqlite3.Row, score: float = 0.0) -> Record:
 
 
 TIERS = ("episodic", "semantic", "procedural")
+_PURGED_FACT = "edge:purged"  # stands in for a purged fact's `edge:subject:predicate`
 
 _WAL_ATTEMPTS = 50
 _WAL_RETRY_DELAY_S = 0.02  # 50 x 20ms = 1s budget, far longer than a first write
@@ -150,8 +151,15 @@ class Store:
     def checkpoint(self) -> None:
         """Fold the WAL back into the main .db file. WAL mode means recent writes
         can live ONLY in `<path>-wal` until this runs — a plain `cp <project>.db`
-        without it can silently miss them. Call before any file-level backup."""
-        self.con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        without it can silently miss them. Call before any file-level backup.
+        Raises if another process kept it from finishing: SQLite only reports that
+        in the result, and the file is then NOT safe to copy."""
+        busy = self.con.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]
+        if busy:
+            raise MemTreeError(
+                "the store is in use by another process, so recent writes are not all in the "
+                ".db file yet; close other memtree processes and try again"
+            )
 
     def ensure_identity(self, model: Optional[str], dim: Optional[int]) -> None:
         if model is None or dim is None:
@@ -294,12 +302,13 @@ class Store:
 
         `forget` is the normal path: it supersedes and keeps the row readable
         forever. That is wrong for a secret that slipped past the redactor, and
-        the text lives in four places: the row, the FTS index, the history
-        bodies written on add, and any citation pointing at it. All four go;
-        the audit trail stays as a content-free tombstone (sha256 of the text),
-        and checkpoint + VACUUM rewrite the file so the freed pages cannot be
-        read back. The fact an edge asserts is kept — only its dangling
-        source_id is cleared.
+        the text lives in more places than the row: the FTS index, the history
+        bodies, the facts this memory states, and other memories with the same
+        text or stating the same fact (one that was true twice has two, and search
+        shows only the current one). All of it goes, and citations of it are
+        cleared; the audit trail stays as content-free tombstones (sha256), and
+        checkpoint + VACUUM rewrite the file so the freed pages cannot be read
+        back. Other facts about the same subject are untouched.
 
         Admin-only: the CLI requires --yes and MCP does not expose it, so a
         prompt-injected model can never destroy memory.
@@ -309,29 +318,91 @@ class Store:
         with immediate(self.con):
             row = self.con.execute("SELECT text FROM memories WHERE id=?", (mid,)).fetchone()
             if row is None:
-                return False
-            digest = hashlib.sha256(row["text"].encode()).hexdigest()
-            self.con.execute("DELETE FROM memories WHERE id=?", (mid,))
-            self.con.execute("DELETE FROM memories_fts WHERE mid=?", (mid,))
+                unfinished = self.con.execute(
+                    "SELECT 1 FROM history WHERE mid=? AND event='purge'", (mid,)
+                ).fetchone()
+        if row is None:
+            if unfinished:
+                self._erase_freed_pages()
+            return unfinished is not None
+        with immediate(self.con):
+            facts = self.con.execute(
+                "SELECT DISTINCT subject, predicate, object FROM edges "
+                "WHERE source_id IN (SELECT id FROM memories WHERE text=?)",
+                (row["text"],),
+            ).fetchall()
+            copies = self.con.execute("SELECT id, text FROM memories WHERE text=?", (row["text"],))
+            doomed = {r["id"]: r["text"] for r in copies}
+            for fact in facts:
+                stating = self.con.execute(
+                    "SELECT id, text FROM memories WHERE id IN (SELECT source_id FROM edges "
+                    "WHERE subject=? AND predicate=? AND object=?)",
+                    tuple(fact),
+                )
+                doomed = {**doomed, **{r["id"]: r["text"] for r in stating}}
+            for copy, text in doomed.items():
+                self.con.execute("DELETE FROM memories WHERE id=?", (copy,))
+                self.con.execute("DELETE FROM memories_fts WHERE mid=?", (copy,))
+                self.con.execute("UPDATE edges SET source_id=NULL WHERE source_id=?", (copy,))
+                self.con.execute("UPDATE memories SET source=NULL WHERE source=?", (copy,))
+                self.con.execute(
+                    "UPDATE history SET old_text=NULL, new_text=NULL WHERE mid=?", (copy,)
+                )
+                self._tombstone(copy, text)
+            for fact in facts:
+                self.con.execute(
+                    "DELETE FROM edges WHERE subject=? AND predicate=? AND object=?", tuple(fact)
+                )
+                self._blank_fact_history(*fact)
+                self._tombstone(_PURGED_FACT, " ".join(fact))
             # FTS5 keeps a deleted row's postings — the secret's own tokens — in
             # its segments until they are merged.
             self.con.execute("INSERT INTO memories_fts(memories_fts) VALUES('optimize')")
-            self.con.execute("UPDATE edges SET source_id=NULL WHERE source_id=?", (mid,))
-            self.con.execute("UPDATE memories SET source=NULL WHERE source=?", (mid,))
-            self.con.execute("UPDATE history SET old_text=NULL, new_text=NULL WHERE mid=?", (mid,))
-            self.con.execute(
-                "INSERT INTO history(id,mid,event,old_text,new_text,ts) VALUES(?,?,?,?,?,?)",
-                (uuid.uuid4().hex, mid, "purge", None, f"sha256:{digest}", time.time()),
-            )
-        # Outside the transaction: VACUUM cannot run inside one. Checkpoint
-        # first so no old page survives in the sidecar, then again AFTER the
-        # VACUUM — in WAL mode the rebuilt db lands in the WAL, so without the
-        # second fold the freed pages stay readable in the main file.
-        self.checkpoint()
-        self.con.execute("VACUUM")
-        self.checkpoint()
-        restrict_db_files(self.path)  # VACUUM rewrites the file
+        self._erase_freed_pages()
         return True
+
+    def _erase_freed_pages(self) -> None:
+        """Outside the transaction: VACUUM cannot run inside one. Checkpoint first so no
+        old page survives in the sidecar, then again AFTER the VACUUM — in WAL mode the
+        rebuilt db lands in the WAL, so without the second fold the freed pages stay
+        readable in the main file. Raises if a reader kept the old pages on disk."""
+        try:
+            self.checkpoint()
+            self.con.execute("VACUUM")
+            self.checkpoint()
+        except (MemTreeError, sqlite3.OperationalError) as e:
+            raise MemTreeError(
+                "the memory is removed, but another process has the store open, so its old "
+                "bytes are still on disk. Close other memtree processes and run the same "
+                "purge again to erase them"
+            ) from e
+        restrict_db_files(self.path)  # VACUUM rewrites the file
+
+    def _tombstone(self, mid: str, text: str) -> None:
+        digest = hashlib.sha256(text.encode()).hexdigest()
+        self.con.execute(
+            "INSERT INTO history(id,mid,event,old_text,new_text,ts) VALUES(?,?,?,?,?,?)",
+            (uuid.uuid4().hex, mid, "purge", None, f"sha256:{digest}", time.time()),
+        )
+
+    def _blank_fact_history(self, subject: str, predicate: str, obj: str) -> None:
+        """Empty a purged fact's audit rows, keeping that they happened. Their `mid`
+        spells out the subject and predicate, so it goes too, unless it also belongs to
+        a fact that stays: same names, or others that spell the same key (`a:b`+`c` and
+        `a`+`b:c`, or a subject `*`)."""
+        blank = "UPDATE history SET mid=?, old_text=NULL, new_text=NULL WHERE mid=?"
+        pair = f"edge:{subject}:{predicate}"
+        self.con.execute(
+            blank + " AND json_extract(new_text,'$.object')=?", (_PURGED_FACT, pair, obj)
+        )
+        for key in (pair, f"edge:*:{predicate}"):
+            in_use = self.con.execute(
+                "SELECT 1 FROM edges WHERE ? IN "
+                "('edge:' || subject || ':' || predicate, 'edge:*:' || predicate)",
+                (key,),
+            ).fetchone()
+            if in_use is None:
+                self.con.execute(blank, (_PURGED_FACT, key))
 
     # ---- reads ----
     def get(self, mid: str) -> Optional[Record]:

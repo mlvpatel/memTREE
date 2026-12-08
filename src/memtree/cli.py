@@ -142,13 +142,13 @@ def main(argv: Optional[list[str]] = None) -> int:
         elif args.cmd == "purge":
             if not args.yes:
                 raise MemTreeError(
-                    f"purge removes {args.id} and its text for good (no supersede, no undo); "
-                    "re-run with --yes"
+                    f"purge removes {args.id} for good (no supersede, no undo), with every "
+                    "identical copy of its text and the facts it states; re-run with --yes"
                 )
             print("purged" if mt.purge(args.id) else "(not found)")
         elif args.cmd == "reconcile":
             ids = mt.reconcile(args.observation)
-            print("\n".join(ids) if ids else "(no facts / no llm)")
+            print("\n".join(ids) if ids else "(nothing stored: the LLM found no lasting facts)")
         elif args.cmd == "fact":
             mt.set_fact(args.subject, args.predicate, args.obj, at=args.at, source=args.source)
             s, p, o = scrub_fact(args.subject, args.predicate, args.obj)

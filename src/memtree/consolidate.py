@@ -9,6 +9,7 @@ Extraction prompt adapted from mem0/configs/prompts.py:ADDITIVE_EXTRACTION_PROMP
 from __future__ import annotations
 
 import json
+import re
 import sys
 import time
 from typing import Callable, Optional
@@ -62,20 +63,17 @@ def consolidate(
     if not infer or llm is None:
         return [keep(text)]
 
-    raw = llm(EXTRACT_SYSTEM, text)
-    try:
-        facts = json.loads(raw)
-    except (ValueError, TypeError):
-        return []
-    if not isinstance(facts, list):
-        return []
+    facts = _facts_in(llm(EXTRACT_SYSTEM, text))
+    if facts is None:
+        print("memTREE: unusable LLM reply; kept the note as written", file=sys.stderr)
+        return [keep(text)]
+    if not facts:
+        return []  # the LLM read the note and found nothing lasting in it
 
     mids: list[str] = []
     said: set[tuple[str, str]] = set()  # (subject, predicate) pairs this message has set
     for f in facts:
-        if not isinstance(f, dict):
-            continue
-        fact = (_word(f.get("subject")), _word(f.get("predicate")), _word(f.get("object")))
+        fact = _triple(f)
         ftext = _word(f.get("text")) or " ".join(fact).strip()
         if not ftext:
             continue
@@ -110,6 +108,47 @@ def consolidate(
             mids.append(keep(ftext, until=e.newest))
             print(f"memTREE: skipped KG fact for memory {mids[-1]}: {e}", file=sys.stderr)
     return list(dict.fromkeys(mids))  # a repeated fact is the same memory
+
+
+# A whole reply that says "no facts": `[]` or `{"facts": []}`, perhaps in a code fence.
+_NO_FACTS = re.compile(r'\s*(?:```\w*\s*)?(?:\[\s*\]|\{\s*"\w+"\s*:\s*\[\s*\]\s*\})\s*(?:```)?\s*')
+_JSON_START = re.compile(r'[\[{](?=\s*[\[{"\]}])')  # not a "[1]" or "[sic]" in prose
+
+
+def _facts_in(reply: object) -> Optional[list[dict]]:
+    """The facts in an LLM reply, however it wraps them (code fence, chat around it, an
+    object, reasoning before it); [] if it says there are none; None if it is anything
+    but ONE clear answer. Two lists, or one that was cut off, count as unclear on
+    purpose: using part of a reply would lose the rest of the note unnoticed."""
+    if not isinstance(reply, str):
+        return None
+    body = reply.rsplit("</think>", 1)[-1]
+    if "<think>" in body:
+        return None  # cut off while still reasoning
+    if _NO_FACTS.fullmatch(body):
+        return []
+    answers, pos = [], 0
+    while start := _JSON_START.search(body, pos):
+        try:
+            value, pos = json.JSONDecoder().raw_decode(body, start.start())
+        except (ValueError, RecursionError):
+            return None
+        if value != []:  # an empty list beside an answer is only a mention
+            answers.append(value)
+    return _as_facts(answers[0]) if len(answers) == 1 else None
+
+
+def _as_facts(answer: object) -> Optional[list[dict]]:
+    if isinstance(answer, dict) and len(answer) == 1:
+        answer = next(iter(answer.values()))  # {"facts": [...]}
+    items = answer if isinstance(answer, list) else [answer]
+    facts = [f for f in items if isinstance(f, dict)]
+    complete = [f for f in facts if all(_triple(f))]
+    return facts if complete and len(facts) == len(items) else None
+
+
+def _triple(f: dict) -> tuple[str, str, str]:
+    return _word(f.get("subject")), _word(f.get("predicate")), _word(f.get("object"))
 
 
 def _word(value: object) -> str:
@@ -162,7 +201,7 @@ def record_fact(
             valid_from=when if edge is None else edge["valid_from"],
             ts=when,
         )
-        if edge is not None:  # true, but no live memory says so (older data, or purged)
+        if edge is not None:  # true, but no memory says so (saved before facts had one)
             kg.reopen(*fact, edge["valid_from"], mid)
         else:
             kg.assert_edge(*fact, when, mid)

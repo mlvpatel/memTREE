@@ -205,7 +205,18 @@ def _call(name: str, args: dict) -> dict:
             return _text("invalidated" if ok else "(not found or already invalid)")
         if name == "memory_reconcile":
             ids = mt.reconcile(args.get("observation", ""))
-            return _text(f"reconciled {len(ids)}")
+            if not ids:
+                return _text("nothing stored: the LLM found no lasting facts in it")
+            stated = sum(f["source_id"] in ids for f in mt.recall_facts())
+            if not stated:
+                kept = [r for r in map(mt.get, ids) if r and r.invalid_at is None]
+                how = (
+                    "stored as written, no facts extracted"
+                    if kept
+                    else ("already outdated, kept as history: a newer fact is on record")
+                )
+                return _text(f"{how}: {','.join(ids)}")
+            return _text(f"reconciled into {stated} fact(s): {','.join(ids)}")
         if name == "memory_fact":
             mt.set_fact(
                 args.get("subject", ""),
