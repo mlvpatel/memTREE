@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import os
 import sys
-import time
 from typing import Optional
 
 from .config import get_profile
@@ -16,6 +15,7 @@ from .kg import KnowledgeGraph, kg_boost_fn
 from .llm import as_callable
 from .redact import redact, scrub_fact, scrub_warn
 from .retrieve import RetrievalResult, search
+from .schema import clock
 from .serialize import serialize
 from .store import TIERS, Record, Store
 
@@ -163,7 +163,7 @@ class MemTree:
             row["tier"]: row["c"]
             for row in con.execute("SELECT tier, COUNT(*) c FROM memories GROUP BY tier")
         }
-        now = time.time()  # active = true now
+        now = clock(con)  # active = true now
         active = con.execute(
             "SELECT COUNT(*) c FROM memories WHERE valid_from<=? AND "
             "(invalid_at IS NULL OR invalid_at>?)",

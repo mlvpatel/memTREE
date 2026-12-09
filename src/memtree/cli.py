@@ -8,11 +8,11 @@ import argparse
 import json
 import subprocess
 import sys
-import time
 from typing import Optional
 
 from .core import MemTree
 from .errors import MemTreeError
+from .schema import clock
 from .redact import scrub_fact
 
 
@@ -162,7 +162,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             )
         elif args.cmd == "timeline":
             rows = mt.timeline(args.subject)
-            now = time.time()
+            now = clock(mt.store.con)
             for f in rows:
                 end, start = f["invalid_at"], f["valid_from"]
                 if end is not None and end <= max(now, start):

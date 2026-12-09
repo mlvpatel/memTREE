@@ -25,7 +25,7 @@ from typing import Optional
 from .errors import DimensionMismatchError, EmbedderIdentityMismatchError, MemTreeError
 from .lexical import fts_match_query
 from .project import project_db_path, restrict_db_files
-from .schema import apply_schema, immediate
+from .schema import apply_schema, clock, immediate, tick
 from .validate import validate_at
 
 
@@ -149,6 +149,29 @@ def cut_memory_short(con: sqlite3.Connection, mid: str, at: float) -> bool:
         (uuid.uuid4().hex, mid, "invalidate", None, json.dumps({"was": was["invalid_at"]}), at),
     )
     return True
+
+
+def extend_memory(con: sqlite3.Connection, mid: str, since: float, end: Optional[float]) -> None:
+    """Move a memory's end later, to `end` (None: current again), audited with the old
+    end, if it ended at or after `since`: one forgotten before then stays forgotten.
+    Caller owns the transaction."""
+    row = con.execute(
+        "SELECT invalid_at FROM memories WHERE id=? AND invalid_at >= ?", (mid, since)
+    ).fetchone()
+    if row is None or (end is not None and end <= row["invalid_at"]):
+        return
+    con.execute("UPDATE memories SET invalid_at=? WHERE id=?", (end, mid))
+    con.execute(
+        "INSERT INTO history(id,mid,event,old_text,new_text,ts) VALUES(?,?,?,?,?,?)",
+        (
+            uuid.uuid4().hex,
+            mid,
+            "restore",
+            None,
+            json.dumps({"was": row["invalid_at"]}),
+            clock(con),
+        ),
+    )
 
 
 class Store:
@@ -277,7 +300,7 @@ class Store:
             # store since, and this vector could then never be found.
             self.check_identity(model, dim)
         mid = uuid.uuid4().hex
-        now = time.time()
+        now = tick(self.con)
         vf = now if valid_from is None else valid_from
         t = now if ts is None else ts
         self.con.execute(
@@ -309,7 +332,8 @@ class Store:
     def invalidate(self, mid: str, *, at: Optional[float] = None) -> bool:
         at = validate_at(at)
         with immediate(self.con):
-            return retire_memory(self.con, mid, time.time() if at is None else at)
+            now = tick(self.con)
+            return retire_memory(self.con, mid, now if at is None else at)
 
     def purge(self, mid: str) -> bool:
         """Remove every copy of one memory's text — the ONE audited exception to
@@ -407,8 +431,9 @@ class Store:
         `a`+`b:c`, or a subject `*`)."""
         blank = "UPDATE history SET mid=?, old_text=NULL, new_text=NULL WHERE mid=?"
         pair = f"edge:{subject}:{predicate}"
-        self.con.execute(
-            blank + " AND json_extract(new_text,'$.object')=?", (_PURGED_FACT, pair, obj)
+        self.con.execute(  # as the fact, or as the value planned to replace another
+            blank + " AND ? IN (json_extract(new_text,'$.object'), json_extract(new_text,'$.by'))",
+            (_PURGED_FACT, pair, obj),
         )
         for key in (pair, f"edge:*:{predicate}"):
             in_use = self.con.execute(
@@ -428,7 +453,7 @@ class Store:
         return self.con.execute("SELECT COUNT(*) AS c FROM memories").fetchone()["c"]
 
     def _valid_clause(self, at: Optional[float]) -> tuple[str, list]:
-        at = time.time() if at is None else at  # current = true now
+        at = clock(self.con) if at is None else at  # current = true now
         return "valid_from<=? AND (invalid_at IS NULL OR invalid_at>?)", [at, at]
 
     def vector_candidates(

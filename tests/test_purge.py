@@ -112,6 +112,18 @@ def test_purge_erases_the_fact_the_memory_states(where):
         assert mt.search("deploy owner", threshold=0.0).records[0].text == "deploy owner Dana"
 
 
+def test_purge_erases_a_planned_replacement_from_the_history_it_left():
+    """A value planned to replace another leaves its object in that one's audit row,
+    as the value it is replaced `by`."""
+    with MemTree("purge_planned") as mt:
+        mt.set_fact("deploy", "uses", "a key", at=1000.0)
+        mt.set_fact("deploy", "uses", SECRET, at=4_000_000_000.0)
+        mid = mt.search(SECRET, threshold=0.0, at=4_000_000_001.0).records[0].id
+        assert _in_file(mt, SECRET), "precondition: text is in the file"
+        assert mt.purge(mid) is True
+        assert not _in_file(mt, SECRET) and not _in_file(mt, "hunter2hunter2")
+
+
 def test_purge_erases_every_copy_of_the_same_fact():
     """A fact that was true twice has two memories, and search only shows the
     current one: purging what you can see must not leave the one you cannot."""

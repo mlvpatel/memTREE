@@ -11,14 +11,13 @@ from __future__ import annotations
 import json
 import re
 import sys
-import time
 from typing import Callable, Optional
 
 from .embed import Embedder
 from .errors import FactOrderError
 from .kg import KnowledgeGraph
 from .redact import scrub_fact
-from .schema import immediate
+from .schema import clock, immediate, tick
 from .store import Store
 from .validate import validate_at
 
@@ -114,7 +113,7 @@ def consolidate(
             # never show it beside a value (not up to the refusal's bound, which can be
             # an end, or now). Stored as current it would contradict that value, and
             # nothing would ever retire it.
-            now = time.time()  # and never past now: no fact would ever retire it
+            now = clock(store.con)  # and never past now: no fact would ever retire it
             start = now if at is None else at
             until = min(kg.outdated_until(fact[0], fact[1], start), now)
             mids.append(keep(ftext, until=until))
@@ -198,14 +197,14 @@ def record_fact(
     vec = embedder.embed([text])[0]  # slow, so before the lock
     store.admit(vec, embedder.model, embedder.dim)
     with immediate(store.con):
-        now = time.time()  # under the lock: see KnowledgeGraph.set_fact
+        now = tick(store.con)  # under the lock: see KnowledgeGraph.set_fact
         when = now if at is None else at
         kg.check_order(fact[0], fact[1], when, now)
-        if replace and not (unless_true and kg.current(*fact)):
+        if replace and not (unless_true and kg.current(*fact, when)):
             kg.close_others(*fact, when)
-        edge = kg.current(*fact)
+        edge = kg.current(*fact, when)  # holding at `when`, maybe due to end later
         stated_by = store.get(edge["source_id"]) if edge and edge["source_id"] else None
-        if stated_by is not None and stated_by.invalid_at is None:
+        if stated_by is not None and (stated_by.invalid_at is None or stated_by.invalid_at > when):
             return stated_by.id
         mid = store.insert(
             text,
@@ -216,10 +215,11 @@ def record_fact(
             entities=entities,
             source=source,
             valid_from=when if edge is None else edge["valid_from"],
+            invalid_at=None if edge is None else edge["invalid_at"],
             ts=when,
         )
         if edge is not None:  # true, but no memory says so (saved before facts had one)
-            kg.reopen(*fact, edge["valid_from"], mid)
+            kg.link(edge, mid)
         else:
             kg.assert_edge(*fact, when, mid)
         return mid

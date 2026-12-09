@@ -16,6 +16,7 @@ from memtree.consolidate import consolidate
 from memtree.core import MemTree
 from memtree.errors import MemTreeError
 from memtree.mcp_server import handle
+from memtree.schema import CLOCK_STEP_BACK, clock
 
 
 def test_core_supersede_and_asof():
@@ -347,6 +348,178 @@ def test_a_fact_that_never_held_does_not_keep_its_memory():
         mt.set_fact("api", "runs_on", "Hetzner")
         soon = time.time() + 86400
         assert "the api runs on Fly in eu" not in _found(mt, "api runs on Fly", at=soon)
+
+
+def test_restating_a_value_due_to_end_later_changes_nothing():
+    """Writes saw only open facts: restating Fly split it into a second row and memory
+    and dropped its planned end."""
+    end = time.time() + 365 * 86400
+    with MemTree("restate") as mt:
+        mt.set_fact("api", "runs_on", "Fly", at=1000.0)
+        mt.kg.invalidate("api", "runs_on", "Fly", at=end)
+        _say(mt, ("api", "runs_on", "Fly"))  # reconcile: restating replaces nothing
+        mt.set_fact("api", "runs_on", "Fly")  # nor does setting it again
+        assert [(r["object"], r["invalid_at"]) for r in mt.timeline("api")] == [("Fly", end)]
+        assert mt.stats()["total"] == 1
+
+
+def test_forgetting_a_mistyped_future_value_restores_the_one_it_ended():
+    """Mars, mistyped ten years ahead, ended Fly at its start. Forgotten, Mars never
+    held, so Fly runs on; it used to stop at the typo date anyway."""
+    mars_at = time.time() + 10 * 365 * 86400
+    with MemTree("restore") as mt:
+        mt.set_fact("api", "runs_on", "Fly", at=1000.0)
+        mt.set_fact("api", "runs_on", "Mars", at=mars_at)
+        (mars,) = mt.search("api runs on", threshold=0.0, at=mars_at + 1).records
+        assert mt.forget(mars.id) is True
+        later = mars_at + 86400
+        assert [f["object"] for f in mt.recall_facts(subject="api", at=later)] == ["Fly"]
+        assert _found(mt, "api runs on", at=later) == ["api runs_on Fly"]
+        assert [f["invalid_at"] for f in mt.recall_facts(subject="api")] == [None]
+
+
+def test_a_restored_value_stops_where_the_next_one_begins():
+    mars_at = time.time() + 10 * 365 * 86400
+    venus_at = mars_at + 86400
+    with MemTree("restore_next") as mt:
+        for obj, at in (("Fly", 1000.0), ("Mars", mars_at), ("Venus", venus_at)):
+            mt.set_fact("api", "runs_on", obj, at=at)
+        ids = dict(mt.store.con.execute("SELECT text, id FROM memories").fetchall())
+        assert mt.forget(ids["api runs_on Mars"]) is True
+        for at, obj in ((mars_at + 1, "Fly"), (venus_at + 1, "Venus")):
+            assert [f["object"] for f in mt.recall_facts(subject="api", at=at)] == [obj]
+            assert _found(mt, "api runs on", at=at) == [f"api runs_on {obj}"]
+
+
+def test_a_clock_stepped_back_does_not_undo_the_present(monkeypatch):
+    """Reads followed the wall clock: stepped back two seconds, they showed Fly again."""
+    with MemTree("clock_back") as mt:
+        mt.set_fact("api", "runs_on", "Fly", at=1000.0)
+        mt.set_fact("api", "runs_on", "Hetzner")
+        back = time.time() - 2
+        monkeypatch.setattr(time, "time", lambda: back)
+        assert [f["object"] for f in mt.recall_facts(subject="api")] == ["Hetzner"]
+        assert _found(mt, "api runs on") == ["api runs_on Hetzner"]
+
+
+def test_the_store_clock_trusts_the_wall_clock_after_a_large_error():
+    with MemTree("clock_far") as mt:
+        con = mt.store.con
+        for ahead, expected in ((30.0, "recorded"), (2 * CLOCK_STEP_BACK, "wall")):
+            recorded = time.time() + ahead
+            con.execute(
+                "INSERT INTO meta(key,value) VALUES('clock',?)"
+                " ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (repr(recorded),),
+            )
+            got = clock(con)
+            assert abs(got - (recorded if expected == "recorded" else time.time())) < 1
+
+
+def _ids(mt: MemTree) -> dict:
+    return dict(mt.store.con.execute("SELECT text, id FROM memories").fetchall())
+
+
+def test_forgetting_a_memory_ends_every_fact_it_states():
+    """Healing ran mid-forget and reopened Fly, which the forgotten memory also states."""
+    future = time.time() + 365 * 86400
+    with MemTree("both") as mt:
+        (mid,) = mt.add("api moves from Fly to Mars", at=1000.0)
+        mt.kg.set_fact("api", "runs_on", "Fly", at=1000.0, source_id=mid)
+        mt.kg.set_fact("api", "runs_on", "Mars", at=future, source_id=mid)
+        assert mt.forget(mid) is True
+        for at in (time.time() + 1, future + 1):
+            assert mt.recall_facts(subject="api", at=at) == []
+
+
+def test_invalidating_a_pair_at_a_future_start_ends_all_of_it():
+    """Fly ended where Mars began; voiding Mars in the same call healed Fly back."""
+    future = time.time() + 365 * 86400
+    with MemTree("pairwide") as mt:
+        mt.set_fact("api", "runs_on", "Fly", at=1000.0)
+        mt.set_fact("api", "runs_on", "Mars", at=future)
+        mt.kg.invalidate("api", "runs_on", at=future)
+        assert mt.recall_facts(subject="api", at=future + 1) == []
+        assert _found(mt, "api runs on", at=future + 1) == []
+
+
+def test_a_healed_fact_brings_its_memory_back():
+    """The memory also states a region that ends later, so its end was not the start
+    being healed, and it stayed retired while Fly ran on."""
+    mars_at = time.time() + 365 * 86400
+    with MemTree("two_pairs") as mt:
+        (mid,) = mt.add("the api runs on Fly in eu")
+        mt.kg.set_fact("api", "runs_on", "Fly", at=1000.0, source_id=mid)
+        mt.kg.set_fact("api", "region", "eu", at=1000.0, source_id=mid)
+        mt.set_fact("api", "region", "us", at=mars_at + 30 * 86400)
+        mt.set_fact("api", "runs_on", "Mars", at=mars_at)
+        assert mt.forget(_ids(mt)["api runs_on Mars"]) is True
+        later = mars_at + 31 * 86400
+        runs_on = mt.recall_facts(subject="api", predicate="runs_on", at=later)
+        assert [f["object"] for f in runs_on] == ["Fly"]
+        assert "the api runs on Fly in eu" in _found(mt, "api runs on Fly", at=later)
+
+
+def test_an_explicit_end_is_not_undone_by_forgetting_a_later_value():
+    future = time.time() + 365 * 86400
+    with MemTree("explicit_end") as mt:
+        mt.set_fact("api", "runs_on", "Fly", at=1000.0)
+        mt.kg.invalidate("api", "runs_on", "Fly", at=future)  # ends then, whatever follows
+        mt.set_fact("api", "runs_on", "Mars", at=future)
+        assert mt.forget(_ids(mt)["api runs_on Mars"]) is True
+        assert mt.recall_facts(subject="api", at=future + 1) == []
+
+
+def test_a_value_runs_on_once_nothing_that_followed_it_holds():
+    """One message at T said Mars (replacing Fly) and Venus (beside it). With both
+    forgotten nothing begins at T, but Fly stayed ended: Venus had replaced nothing."""
+    future = time.time() + 365 * 86400
+    with MemTree("both_gone") as mt:
+        mt.set_fact("api", "runs_on", "Fly", at=1000.0)
+        _say(mt, ("api", "runs_on", "Mars"), ("api", "runs_on", "Venus"), at=future)
+        assert mt.forget(_ids(mt)["api runs_on Mars"]) is True
+        assert [f["object"] for f in mt.recall_facts(subject="api", at=future + 1)] == ["Venus"]
+        assert mt.forget(_ids(mt)["api runs_on Venus"]) is True
+        assert [f["object"] for f in mt.recall_facts(subject="api", at=future + 1)] == ["Fly"]
+
+
+def test_a_value_replaced_twice_at_once_comes_back_in_order():
+    """Venus replaced Mars at the very start Mars replaced Fly. Forgetting Venus brings
+    back Mars, which still ends Fly there: restoring both would overlap."""
+    future = time.time() + 365 * 86400
+    with MemTree("twice") as mt:
+        for obj, at in (("Fly", 1000.0), ("Mars", future), ("Venus", future)):
+            mt.set_fact("api", "runs_on", obj, at=at)
+        assert mt.forget(_ids(mt)["api runs_on Venus"]) is True
+        assert [f["object"] for f in mt.recall_facts(subject="api", at=future + 1)] == ["Mars"]
+        assert [f["object"] for f in mt.recall_facts(subject="api")] == ["Fly"]
+
+
+def test_writes_during_a_clock_step_back_stay_in_order(monkeypatch):
+    """Within the stepped-back hour every write got the same instant, so A and B
+    never held."""
+    with MemTree("clock_order") as mt:
+        mt.set_fact("api", "runs_on", "A")
+        back = time.time() - 1800  # NTP stepped the clock back half an hour
+        monkeypatch.setattr(time, "time", lambda: back)
+        mt.set_fact("api", "runs_on", "B")
+        mt.set_fact("api", "runs_on", "C")
+        rows = mt.timeline("api")
+        assert [r["object"] for r in rows] == ["A", "B", "C"]
+        assert all(r["invalid_at"] is None or r["invalid_at"] > r["valid_from"] for r in rows)
+        assert [f["object"] for f in mt.recall_facts(subject="api")] == ["C"]
+
+
+def test_every_write_records_the_store_clock(monkeypatch):
+    """A write with its own date did not record now, so a clock stepped back showed
+    the fact it ended as current again."""
+    with MemTree("clock_every") as mt:
+        mt.set_fact("api", "runs_on", "Fly", at=1000.0)
+        start = time.time()
+        monkeypatch.setattr(time, "time", lambda: start + 20)
+        mt.kg.invalidate("api", "runs_on", "Fly", at=start + 20)
+        monkeypatch.setattr(time, "time", lambda: start + 10)  # stepped back 10 s
+        assert mt.recall_facts(subject="api") == []
 
 
 def test_a_value_ended_in_the_future_is_cut_short_by_a_new_one():

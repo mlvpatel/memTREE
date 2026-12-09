@@ -8,7 +8,6 @@ by construction).
 
 from __future__ import annotations
 
-import time
 from dataclasses import dataclass, replace
 from typing import Callable, Optional
 
@@ -18,6 +17,7 @@ from .errors import MemTreeError
 from .fusion import fuse
 from .lexical import get_bm25_params, normalize_bm25
 from .redact import redact
+from .schema import clock
 from .store import Record, Store
 from .validate import validate_at
 
@@ -50,7 +50,7 @@ def search(
     if k <= 0:
         raise MemTreeError(f"k must be a positive integer, got {k}")
     at = validate_at(at)  # a NaN/inf as-of filter would silently match nothing
-    at = time.time() if at is None else at  # current = true now, read once
+    at = clock(store.con) if at is None else at  # current = true now, read once
     if threshold is None:
         threshold = get_profile().grounding_threshold
 
