@@ -84,8 +84,10 @@ def consolidate(
         if safe != fact:  # the LLM's own wording would still carry the secret (rule P5)
             fact, ftext = safe, " ".join(safe)
         # A message replaces what was known before it, but not what it says itself
-        # ("speaks French and Italian"), and restating a known value replaces nothing.
-        replace = fact[:2] not in said and kg.current(*fact) is None
+        # ("speaks French and Italian"), and restating a known value replaces nothing:
+        # record_fact checks that under the write lock, where a value another process
+        # set meanwhile is seen.
+        replace = fact[:2] not in said
         try:
             mid = record_fact(
                 store,
@@ -98,6 +100,7 @@ def consolidate(
                 at=at,
                 entities=entities,
                 replace=replace,
+                unless_true=True,
             )
             mids.append(mid)
             said.add(fact[:2])
@@ -173,11 +176,13 @@ def record_fact(
     at: Optional[float] = None,
     entities: Optional[list] = None,
     replace: bool = True,
+    unless_true: bool = False,
 ) -> str:
     """Assert (subject, predicate, object) together with the memory that states it,
     as ONE write, and return that memory's id. The edge answers `recall`, the memory
     answers `search`, and the link between them is what retires both at once.
-    `replace` ends the pair's other current values.
+    `replace` ends the pair's other current values; with `unless_true`, not when the
+    fact is already true. Both are decided under the write lock.
 
     A fact that is already true keeps its memory: a second copy would be linked to
     nothing and would outlive the fact."""
@@ -188,7 +193,7 @@ def record_fact(
         now = time.time()  # under the lock: see KnowledgeGraph.set_fact
         when = now if at is None else at
         kg.check_order(fact[0], fact[1], when, now)
-        if replace:
+        if replace and not (unless_true and kg.current(*fact)):
             kg.close_others(*fact, when)
         edge = kg.current(*fact)
         stated_by = store.get(edge["source_id"]) if edge and edge["source_id"] else None

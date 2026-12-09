@@ -244,6 +244,25 @@ def test_the_forget_hint_can_be_followed():
         assert [f["object"] for f in later] == ["Hetzner"]
 
 
+def test_reconcile_sees_a_value_set_while_it_embeds(monkeypatch):
+    """reconcile decided whether to replace before the slow embed and the write lock,
+    so a value another process set in between stayed current beside the new one."""
+    with MemTree("race") as mt, MemTree("race") as other:
+        mt.set_fact("api", "runs_on", "A")
+        real, fired = mt.embedder.embed, []
+
+        def embed(texts):
+            if not fired:
+                fired.append(True)
+                other.set_fact("api", "runs_on", "B")
+            return real(texts)
+
+        monkeypatch.setattr(mt.embedder, "embed", embed)
+        _say(mt, ("api", "runs_on", "A"))  # said after B was set: A is current again
+        assert [f["object"] for f in mt.recall_facts(subject="api")] == ["A"]
+        assert _found(mt, "api runs on") == ["api runs_on A"]
+
+
 def test_a_value_ended_in_the_future_is_cut_short_by_a_new_one():
     now = time.time()
     with MemTree("planned_end") as mt:
