@@ -15,7 +15,11 @@ from dataclasses import dataclass
 from typing import Callable, Optional
 
 from .errors import MemTreeError
-from .netutil import assert_endpoint_allowed, endpoint_is_local as _endpoint_is_local, urlopen_guarded
+from .netutil import (
+    assert_endpoint_allowed,
+    endpoint_is_local as _endpoint_is_local,
+    urlopen_guarded,
+)
 
 
 @dataclass(frozen=True)
