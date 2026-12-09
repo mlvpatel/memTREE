@@ -8,6 +8,9 @@ Audit-gap upgrade (no release yet):
 - **P0** Facts set with `memory_fact` / `memtree fact` are found by search, and a corrected or forgotten fact stops being found. Forgetting a fact's memory by id forgets the fact too. Concurrent corrections are no longer refused as out of order. An outdated fact from `reconcile` is kept as history, not as current. A credential split across a fact's parts (`svc` / `password` / value) is redacted.
 - **P0** `memory_reconcile` keeps the note when the LLM's reply cannot be used (it was dropped silently), reads facts from code fences and chat, and says what it stored.
 - **P0** `purge` also removes the facts a memory states, their audit text, and every identical copy. It and `checkpoint` report an error instead of success while another process keeps old data on disk.
+- **P0** Search results keep `|`, line breaks and edge spaces in their text and source: a cell that needs it is quoted as a JSON string, where `ps aux | grep x` used to come back as `ps aux / grep x`.
+- **P0** A fact dated in the future can be corrected once its memory is forgotten; it used to block the pair until that date. A pair's history can no longer hold two values at one instant: a backdated write into recorded history is refused, and a new value ends any value scheduled to end later.
+- **P1** A missing reranker keeps the fused order with a warning instead of a silent keyword-overlap stand-in; `stats` reports `reranker_requested` and `reranker`.
 - **P0** Searching a store with a different embedder is an error instead of "(no memory)"; `reembed` refuses a stub standing in for a missing backend.
 - **P0** Concurrent first-write embedder identity uses `INSERT … ON CONFLICT DO NOTHING` then re-read.
 - **P1** One egress gate (`assert_endpoint_allowed`) for embed + LLM; `MEMTREE_EMBED_URL` / `MEMTREE_LLM_ENDPOINT` aliases; redirects disabled.

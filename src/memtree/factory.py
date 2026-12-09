@@ -6,6 +6,8 @@ from __future__ import annotations
 import os
 from typing import Optional
 
+from . import rerank
+from .config import get_profile
 from .embed import Embedder, get_embedder
 from .llm import LLMProvider, get_provider
 
@@ -22,29 +24,23 @@ def make_llm(name: Optional[str] = None) -> Optional[LLMProvider]:
     return get_provider(name)
 
 
-def make_reranker(enabled: Optional[bool] = None):
-    """Cross-encoder reranker (Phase 5). None when disabled/unavailable.
-
-    MEMTREE_RERANK overrides the profile: `off`/`0`/`none` disables it, `stub`
-    forces the offline stub reranker (used by the test suite so results never
-    depend on whether the heavy backend is pip-installed)."""
+def requested_reranker(enabled: Optional[bool] = None) -> Optional[str]:
+    """The reranker the config asks for. MEMTREE_RERANK overrides the profile:
+    `off`/`0`/`none` disables it, `stub` forces the offline stub reranker (used by
+    the test suite so results never depend on whether the heavy backend is installed)."""
     mode = os.environ.get("MEMTREE_RERANK", "").lower()
     if mode in ("off", "0", "none", "false"):
         return None
     if mode == "stub":
-        from .rerank import StubReranker
-
-        return StubReranker()
-
-    from .config import get_profile
-
+        return rerank.StubReranker.name
     if enabled is None:
         enabled = get_profile().rerank
-    if not enabled:
-        return None
-    try:
-        from .rerank import get_reranker
+    return rerank.FlagReranker.name if enabled else None
 
-        return get_reranker()
-    except Exception:
-        return None
+
+def make_reranker(enabled: Optional[bool] = None):
+    """Cross-encoder reranker (Phase 5). None when disabled, or unavailable (warned)."""
+    name = requested_reranker(enabled)
+    if name == rerank.StubReranker.name:
+        return rerank.StubReranker()
+    return rerank.get_reranker() if name else None

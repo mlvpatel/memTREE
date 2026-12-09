@@ -10,7 +10,7 @@ from typing import Optional
 from .config import get_profile
 from .consolidate import consolidate, record_fact
 from .errors import MemTreeError
-from .factory import make_embedder, make_llm, make_reranker
+from .factory import make_embedder, make_llm, make_reranker, requested_reranker
 from .kg import KnowledgeGraph, kg_boost_fn
 from .llm import as_callable
 from .redact import redact, scrub_fact, scrub_warn
@@ -19,14 +19,17 @@ from .serialize import serialize
 from .store import TIERS, Record, Store
 
 
+_CONFIGURED = object()  # "use the configured reranker"; None means none
+
+
 class MemTree:
-    def __init__(self, project: str, *, embedder=None, llm=None, reranker=None):
+    def __init__(self, project: str, *, embedder=None, llm=None, reranker=_CONFIGURED):
         self.project = project
         self.store = Store(project)
         self.embedder = embedder or make_embedder()
         self.kg = KnowledgeGraph(self.store.con)
         self._llm = llm if llm is not None else make_llm()
-        self._reranker = reranker if reranker is not None else make_reranker()
+        self._reranker = make_reranker() if reranker is _CONFIGURED else reranker
 
     def add(
         self,
@@ -155,6 +158,8 @@ class MemTree:
         edges = con.execute("SELECT COUNT(*) c FROM edges").fetchone()["c"]
         requested = os.environ.get("MEMTREE_EMBED") or get_profile().embedder
         runtime = getattr(self.embedder, "model", None)
+        rr = self._reranker
+        reranker = None if rr is None else getattr(rr, "name", type(rr).__name__)
         return {
             "project": self.project,
             "total": self.store.count(),
@@ -165,6 +170,8 @@ class MemTree:
             "embedder_requested": requested,
             "embedder_runtime": runtime,
             "embedder_stub": runtime == "stub",
+            "reranker_requested": requested_reranker(),
+            "reranker": reranker,  # None: fused order
             "db": str(self.store.path),
         }
 

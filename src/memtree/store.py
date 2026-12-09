@@ -136,6 +136,16 @@ def retire_memory(con: sqlite3.Connection, mid: str, at: float) -> bool:
     return True
 
 
+def cut_memory_short(con: sqlite3.Connection, mid: str, at: float) -> None:
+    """Bring a retired memory's end forward to `at`, audited. Caller owns the transaction."""
+    cur = con.execute("UPDATE memories SET invalid_at=? WHERE id=? AND invalid_at>?", (at, mid, at))
+    if cur.rowcount:
+        con.execute(
+            "INSERT INTO history(id,mid,event,old_text,new_text,ts) VALUES(?,?,?,?,?,?)",
+            (uuid.uuid4().hex, mid, "invalidate", None, None, at),
+        )
+
+
 class Store:
     def __init__(self, project: str):
         self.project = project

@@ -15,7 +15,7 @@ and any LLM can use it.
 - **Python 3.12 + `uv`** (std-lib-first; **zero runtime deps** in the core — heavy backends are opt-in extras)
 - **Store:** SQLite + **FTS5** — one `<project>.db` per project. v0.1 uses **pure-Python exact cosine** over float32 BLOBs. The optional `vec` extra (sqlite-vec ANN) is **not wired in v0.1**.
 - **Embeddings:** profile-driven. **accuracy-max** (default) = `bge-m3` via FlagEmbedding; **lean** = `bge-small` via fastembed or `nomic` via Ollama. Any missing backend **falls back to the offline stub with a warning** (set `MEMTREE_STRICT_EMBED=1` to hard-fail instead — the air-gap default).
-- **Reranker:** `bge-reranker-v2-m3` cross-encoder (accuracy-max ON, lean OFF); offline stub fallback.
+- **Reranker:** `bge-reranker-v2-m3` cross-encoder (accuracy-max ON, lean OFF). Missing ⇒ fused order with a warning (`stats` shows `reranker: null`); the stub runs only with `MEMTREE_RERANK=stub`.
 - **LLM (optional):** SDK-free gateway → any provider (Claude/Gemini/GLM/Qwen/DeepSeek/Kimi/Ollama); `MEMTREE_LLM` unset ⇒ retrieval-only. Non-local endpoints require `MEMTREE_ALLOW_HOSTS`.
 - **Prompt format:** **TOON** for ≥2 uniform retrieved rows (else minified JSON).
 - **Retrieval:** over-fetch (vector + FTS5 BM25) → convex fuse (semantic + lexical + **KG boost as a fuse channel**) → grounding-threshold **refusal** → optional cross-encoder rerank → verbatim + citations → TOON. **Never calls an LLM.**

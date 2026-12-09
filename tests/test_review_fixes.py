@@ -171,7 +171,7 @@ def test_toon_escapes_all_fields():
 
     out = to_toon([rec("pipe|in|text", "src|x"), rec("plain", None)])
     row = out.splitlines()[1]
-    assert row.count("|") == 4  # exactly the 4 column separators survive
+    assert '| "pipe|in|text" |' in row and row.endswith('| "src|x"')  # quoted, verbatim
 
 
 # --- #11: bm25 params follow the tokens the MATCH actually uses --------------

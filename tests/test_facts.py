@@ -4,6 +4,7 @@ import contextlib
 import json
 import os
 import random
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
@@ -153,6 +154,61 @@ def test_forgetting_the_memory_forgets_the_fact():
         mt.set_fact("api", "runs_on", "Fly")  # true again: both come back
         assert _found(mt, "api runs on") == ["api runs_on Fly"]
         assert len(mt.recall_facts(subject="api")) == 1
+
+
+def test_a_future_dated_fact_can_be_corrected_once_forgotten():
+    """A mistyped year (2062 for 2026) blocked every correction until 2062, even
+    after the fact was forgotten: closed before it began, it had never held."""
+    future = time.time() + 36 * 365 * 86400
+    with MemTree("future") as mt:
+        mt.set_fact("api", "runs_on", "Fly", at=future)
+        with pytest.raises(MemTreeError, match="forget"):
+            mt.set_fact("api", "runs_on", "Hetzner")  # while it stands, it is refused
+        (hit,) = mt.search("api runs on", threshold=0.0).records
+        assert mt.forget(hit.id) is True
+        mt.set_fact("api", "runs_on", "Hetzner")
+        assert [f["object"] for f in mt.recall_facts(subject="api")] == ["Hetzner"]
+        assert _found(mt, "api runs on") == ["api runs_on Hetzner"]
+        later = mt.recall_facts(subject="api", at=future + 1)
+        assert [f["object"] for f in later] == ["Hetzner"]  # the forgotten one never holds
+
+
+def test_a_correction_ends_a_value_that_was_due_to_end_later():
+    """Mars, mistyped ten years ahead, set Fly to end then. Once Mars is forgotten a
+    correction must end Fly too, or as-of reads find Fly and the correction at once."""
+    with MemTree("cut_short") as mt:
+        mt.set_fact("api", "runs_on", "Fly", at=1000.0)
+        mt.set_fact("api", "runs_on", "Mars", at=time.time() + 10 * 365 * 86400)
+        (mars,) = mt.search("api runs on", threshold=0.0).records  # Fly is retired
+        assert mt.forget(mars.id) is True
+        mt.set_fact("api", "runs_on", "Hetzner")
+        soon = time.time() + 86400
+        assert [f["object"] for f in mt.recall_facts(subject="api", at=soon)] == ["Hetzner"]
+        assert _found(mt, "api runs on", at=soon) == ["api runs_on Hetzner"]
+        assert [f["object"] for f in mt.recall_facts(subject="api", at=2000.0)] == ["Fly"]
+
+
+def test_a_value_ended_in_the_future_is_cut_short_by_a_new_one():
+    now = time.time()
+    with MemTree("planned_end") as mt:
+        mt.set_fact("api", "runs_on", "Fly", at=now - 100)
+        mt.kg.invalidate("api", "runs_on", "Fly", at=now + 200)
+        mt.set_fact("api", "runs_on", "Hetzner", at=now + 100)
+        later = [f["object"] for f in mt.recall_facts(subject="api", at=now + 150)]
+        assert later == ["Hetzner"]
+        assert _found(mt, "api runs on", at=now + 150) == ["api runs_on Hetzner"]
+
+
+def test_a_forgotten_fact_still_bounds_history():
+    """It held from 2000 until it was forgotten: an older write would overlap it."""
+    with MemTree("bound") as mt:
+        mt.set_fact("api", "runs_on", "Fly", at=2000.0)
+        (hit,) = mt.search("api runs on", threshold=0.0).records
+        assert mt.forget(hit.id) is True
+        for at in (1000.0, 3000.0):  # before it began, and while it held
+            with pytest.raises(MemTreeError):
+                mt.set_fact("api", "runs_on", "Hetzner", at=at)
+        mt.set_fact("api", "runs_on", "Hetzner")  # from now on is fine
 
 
 def test_a_refused_fact_leaves_no_memory():

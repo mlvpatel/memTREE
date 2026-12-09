@@ -21,7 +21,7 @@ from typing import Callable, Optional
 
 from .errors import FactOrderError
 from .schema import immediate
-from .store import retire_memory
+from .store import cut_memory_short, retire_memory
 from .validate import validate_at
 
 
@@ -114,16 +114,28 @@ class KnowledgeGraph:
         return closed
 
     def check_order(self, subject: str, predicate: str, at: float) -> None:
-        """Refuse a write older than the newest fact for the pair, valid or not."""
+        """Refuse a write that would overlap the pair's recorded history: one older than
+        the newest fact that held, valid or not, or than the end of one, up to now. A fact
+        closed before it began (forgotten while future-dated, or invalidated with an
+        earlier date) never held, so it bounds nothing. An end still ahead is not history
+        yet: `close_others` brings it forward instead."""
+        now = time.time()
         newest = self.con.execute(
-            "SELECT MAX(valid_from) AS v FROM edges WHERE subject=? AND predicate=?",
-            (subject, predicate),
+            "SELECT MAX(MAX(valid_from, COALESCE(MIN(invalid_at, ?), valid_from))) AS v"
+            " FROM edges WHERE subject=? AND predicate=?"
+            " AND (invalid_at IS NULL OR invalid_at > valid_from)",
+            (now, subject, predicate),
         ).fetchone()["v"]
         if newest is not None and at < newest:
+            fix = (
+                "it is dated in the future: if that is wrong, forget its memory "
+                "(or invalidate it) first"
+                if newest > now
+                else "use query(at=...) to read history — never rewrite it"
+            )
             raise FactOrderError(
-                f"set_fact at={at} predates the latest fact for "
-                f"({subject!r}, {predicate!r}) at {newest}; "
-                "use query(at=...) to read history — never rewrite it",
+                f"set_fact at={at} predates the recorded history of "
+                f"({subject!r}, {predicate!r}), which runs to {newest}; {fix}",
                 newest,
             )
 
@@ -149,12 +161,30 @@ class KnowledgeGraph:
         self._audit("edge_reopen", subject, predicate, detail, valid_from)
 
     def close_others(self, subject: str, predicate: str, obj: str, at: float) -> None:
-        """End every current value of the pair except `obj`."""
+        """End every current value of the pair except `obj`, and bring forward to `at`
+        any end still ahead of it: from `at` the pair has one value (rule T1)."""
         params = (subject, predicate, obj)
         closed = self._close("subject=? AND predicate=? AND object<>?", params, at)
         if closed:
             detail = {"object": None, "at": at, "closed": closed}
             self._audit("edge_invalidate", subject, predicate, detail, at)
+        due = self.con.execute(
+            "SELECT rowid, object, invalid_at, source_id FROM edges WHERE subject=?"
+            " AND predicate=? AND invalid_at > ? AND invalid_at > valid_from",
+            (subject, predicate, at),
+        ).fetchall()
+        for e in due:
+            self.con.execute("UPDATE edges SET invalid_at=? WHERE rowid=?", (at, e["rowid"]))
+            detail = {"object": e["object"], "at": at, "was": e["invalid_at"]}
+            self._audit("edge_invalidate", subject, predicate, detail, at)
+            if e["source_id"]:  # it ends when the last fact it states ends
+                end = self.con.execute(
+                    "SELECT CASE WHEN COUNT(*) = COUNT(invalid_at) THEN MAX(invalid_at) END"
+                    " AS v FROM edges WHERE source_id=?",
+                    (e["source_id"],),
+                ).fetchone()["v"]
+                if end is not None:
+                    cut_memory_short(self.con, e["source_id"], end)
 
     def assert_edge(
         self, subject: str, predicate: str, obj: str, at: float, source_id: Optional[str]
