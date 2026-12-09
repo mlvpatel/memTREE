@@ -1,6 +1,7 @@
 """Temporal KG surfaces: core supersede/as-of + CLI + MCP parity (rules T1/T4)."""
 
 import contextlib
+import itertools
 import json
 import os
 import random
@@ -186,6 +187,22 @@ def test_a_correction_ends_a_value_that_was_due_to_end_later():
         assert [f["object"] for f in mt.recall_facts(subject="api", at=soon)] == ["Hetzner"]
         assert _found(mt, "api runs on", at=soon) == ["api runs_on Hetzner"]
         assert [f["object"] for f in mt.recall_facts(subject="api", at=2000.0)] == ["Fly"]
+
+
+@pytest.mark.parametrize("writer", ["memtree", "kg"])
+def test_now_is_read_once_per_write(monkeypatch, writer):
+    """check_order read the clock again after the write took its time, so a value due
+    to end in the future made a write at 'now' look older than now (failed on CI)."""
+    with MemTree(f"one_now_{writer}") as mt:
+        mt.set_fact("api", "runs_on", "Fly", at=1000.0)
+        mt.set_fact("api", "runs_on", "Mars", at=time.time() + 86400)
+        (mars,) = mt.search("api runs on", threshold=0.0).records
+        assert mt.forget(mars.id) is True
+        clock = itertools.count(time.time() + 1, 0.001)  # every read is later
+        monkeypatch.setattr(time, "time", lambda: next(clock))
+        write = mt.set_fact if writer == "memtree" else mt.kg.set_fact
+        write("api", "runs_on", "Hetzner")
+        assert [f["object"] for f in mt.recall_facts(subject="api")] == ["Hetzner"]
 
 
 def test_a_value_ended_in_the_future_is_cut_short_by_a_new_one():

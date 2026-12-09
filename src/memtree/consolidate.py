@@ -182,8 +182,9 @@ def record_fact(
     vec = embedder.embed([text])[0]  # slow, so before the lock
     store.admit(vec, embedder.model, embedder.dim)
     with immediate(store.con):
-        when = time.time() if at is None else at  # under the lock: see KnowledgeGraph.set_fact
-        kg.check_order(fact[0], fact[1], when)
+        now = time.time()  # under the lock: see KnowledgeGraph.set_fact
+        when = now if at is None else at
+        kg.check_order(fact[0], fact[1], when, now)
         if replace:
             kg.close_others(*fact, when)
         edge = kg.current(*fact)

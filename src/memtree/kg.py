@@ -113,13 +113,13 @@ class KnowledgeGraph:
             self._audit("edge_invalidate", subject, predicate, detail, at)
         return closed
 
-    def check_order(self, subject: str, predicate: str, at: float) -> None:
+    def check_order(self, subject: str, predicate: str, at: float, now: float) -> None:
         """Refuse a write that would overlap the pair's recorded history: one older than
         the newest fact that held, valid or not, or than the end of one, up to now. A fact
         closed before it began (forgotten while future-dated, or invalidated with an
         earlier date) never held, so it bounds nothing. An end still ahead is not history
-        yet: `close_others` brings it forward instead."""
-        now = time.time()
+        yet: `close_others` brings it forward instead. `now` is the clock reading the
+        write's own time came from: read twice, a write at now would look older."""
         newest = self.con.execute(
             "SELECT MAX(MAX(valid_from, COALESCE(MIN(invalid_at, ?), valid_from))) AS v"
             " FROM edges WHERE subject=? AND predicate=?"
@@ -256,8 +256,9 @@ class KnowledgeGraph:
         with immediate(self.con):
             # "Now" is read under the lock: a writer that waited for it must not be
             # refused as older than the one it waited for.
-            when = time.time() if at is None else at
-            self.check_order(subject, predicate, when)
+            now = time.time()
+            when = now if at is None else at
+            self.check_order(subject, predicate, when, now)
             self.close_others(subject, predicate, obj, when)
             if self.current(subject, predicate, obj) is None:
                 self.assert_edge(subject, predicate, obj, when, source_id)
