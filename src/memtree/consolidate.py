@@ -44,7 +44,11 @@ def consolidate(
     source: Optional[str] = None,
     at: Optional[float] = None,
     entities: Optional[list] = None,
+    refused: Optional[list[str]] = None,
 ) -> list[str]:
+    """Store a note, or with `infer` the facts an LLM reads in it. Each fact refused as
+    out of order adds its reason to `refused`, when given."""
+
     def keep(t: str, until: Optional[float] = None) -> str:
         vec = embedder.embed([t])[0]
         return store.add(
@@ -106,12 +110,16 @@ def consolidate(
             said.add(fact[:2])
         except FactOrderError as e:
             # Already outdated (rules T1/T4): keep it as history until the pair's next
-            # value began (for no time at all if none began later: a value held then),
-            # and go on. Not the refusal's bound: that can be an end, or now, so as-of
-            # reads would show the note beside a value. Stored as current it would
-            # contradict that value, and nothing would ever retire it.
-            start = time.time() if at is None else at
-            mids.append(keep(ftext, until=kg.next_start(fact[0], fact[1], start)))
+            # value began, or for no time at all if a value held then, so as-of reads
+            # never show it beside a value (not up to the refusal's bound, which can be
+            # an end, or now). Stored as current it would contradict that value, and
+            # nothing would ever retire it.
+            now = time.time()  # and never past now: no fact would ever retire it
+            start = now if at is None else at
+            until = min(kg.outdated_until(fact[0], fact[1], start), now)
+            mids.append(keep(ftext, until=until))
+            if refused is not None:
+                refused.append(str(e))
             print(f"memTREE: skipped KG fact for memory {mids[-1]}: {e}", file=sys.stderr)
     return list(dict.fromkeys(mids))  # a repeated fact is the same memory
 

@@ -181,7 +181,7 @@ erDiagram
         text model
         int  dim
         real valid_from
-        real invalid_at "NULL = still valid"
+        real invalid_at "NULL = no end recorded"
         text source "citation"
     }
     edges {

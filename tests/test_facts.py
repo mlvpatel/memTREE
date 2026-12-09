@@ -165,7 +165,8 @@ def test_a_future_dated_fact_can_be_corrected_once_forgotten():
         mt.set_fact("api", "runs_on", "Fly", at=future)
         with pytest.raises(MemTreeError, match="forget"):
             mt.set_fact("api", "runs_on", "Hetzner")  # while it stands, it is refused
-        (hit,) = mt.search("api runs on", threshold=0.0).records
+        assert mt.search("api runs on", threshold=0.0).records == []  # not true yet
+        (hit,) = mt.search("api runs on", threshold=0.0, at=future + 1).records
         assert mt.forget(hit.id) is True
         mt.set_fact("api", "runs_on", "Hetzner")
         assert [f["object"] for f in mt.recall_facts(subject="api")] == ["Hetzner"]
@@ -178,9 +179,10 @@ def test_a_correction_ends_a_value_that_was_due_to_end_later():
     """Mars, mistyped ten years ahead, set Fly to end then. Once Mars is forgotten a
     correction must end Fly too, or as-of reads find Fly and the correction at once."""
     with MemTree("cut_short") as mt:
+        mars_at = time.time() + 10 * 365 * 86400
         mt.set_fact("api", "runs_on", "Fly", at=1000.0)
-        mt.set_fact("api", "runs_on", "Mars", at=time.time() + 10 * 365 * 86400)
-        (mars,) = mt.search("api runs on", threshold=0.0).records  # Fly is retired
+        mt.set_fact("api", "runs_on", "Mars", at=mars_at)
+        (mars,) = mt.search("api runs on", threshold=0.0, at=mars_at + 1).records
         assert mt.forget(mars.id) is True
         mt.set_fact("api", "runs_on", "Hetzner")
         soon = time.time() + 86400
@@ -194,9 +196,10 @@ def test_now_is_read_once_per_write(monkeypatch, writer):
     """check_order read the clock again after the write took its time, so a value due
     to end in the future made a write at 'now' look older than now (failed on CI)."""
     with MemTree(f"one_now_{writer}") as mt:
+        mars_at = time.time() + 86400
         mt.set_fact("api", "runs_on", "Fly", at=1000.0)
-        mt.set_fact("api", "runs_on", "Mars", at=time.time() + 86400)
-        (mars,) = mt.search("api runs on", threshold=0.0).records
+        mt.set_fact("api", "runs_on", "Mars", at=mars_at)
+        (mars,) = mt.search("api runs on", threshold=0.0, at=mars_at + 1).records
         assert mt.forget(mars.id) is True
         clock = itertools.count(time.time() + 1, 0.001)  # every read is later
         monkeypatch.setattr(time, "time", lambda: next(clock))
@@ -261,6 +264,89 @@ def test_reconcile_sees_a_value_set_while_it_embeds(monkeypatch):
         _say(mt, ("api", "runs_on", "A"))  # said after B was set: A is current again
         assert [f["object"] for f in mt.recall_facts(subject="api")] == ["A"]
         assert _found(mt, "api runs on") == ["api runs_on A"]
+
+
+def test_current_means_true_now():
+    """A value due to end later is still current, and one dated ahead is not yet: a
+    read without `at` used to disagree with the same read at time.time()."""
+    with MemTree("true_now") as mt:
+        mt.set_fact("api", "runs_on", "Fly", at=1000.0)
+        mt.set_fact("api", "runs_on", "Mars", at=time.time() + 365 * 86400)
+        assert [f["object"] for f in mt.recall_facts(subject="api")] == ["Fly"]
+        assert _found(mt, "api runs on") == ["api runs_on Fly"]
+        assert mt.stats()["active"] == 1
+
+
+def test_a_memory_lasts_as_long_as_the_longest_fact_it_states():
+    """It was retired when its last open fact closed, though another it states still
+    held until a later end."""
+    with MemTree("siblings") as mt:
+        (mid,) = mt.add("the api runs on Fly in eu")
+        mt.kg.set_fact("api", "runs_on", "Fly", source_id=mid)
+        mt.kg.set_fact("api", "region", "eu", source_id=mid)
+        mt.kg.invalidate("api", "runs_on", "Fly", at=time.time() + 365 * 86400)
+        mt.set_fact("api", "region", "us")
+        soon = time.time() + 30 * 86400
+        runs_on = mt.recall_facts(subject="api", predicate="runs_on", at=soon)
+        assert [f["object"] for f in runs_on] == ["Fly"]
+        assert "the api runs on Fly in eu" in _found(mt, "api runs on Fly", at=soon)
+
+
+def test_a_refused_note_never_shows_beside_a_value():
+    """A note dated while A held, refused because B replaced A later, showed beside A."""
+    with MemTree("note_inside") as mt:
+        mt.set_fact("api", "runs_on", "A", at=1000.0)
+        mt.set_fact("api", "runs_on", "B", at=2000.0)
+        (mid,) = _say(mt, ("api", "runs_on", "C"), at=1500.0)
+        assert _found(mt, "api runs on", at=1700.0) == ["api runs_on A"]
+        assert mt.get(mid).text == "api runs_on C"  # kept, never lost
+
+
+def test_forgetting_a_predicate_ends_a_value_due_to_end_later():
+    """It closed only open facts: Fly, due to end when a mistyped Mars began, stayed
+    current, and the reply still said the predicate was forgotten."""
+    with MemTree("forget_pred") as mt:
+        mt.set_fact("api", "runs_on", "Fly", at=1000.0)
+        mt.set_fact("api", "runs_on", "Mars", at=time.time() + 365 * 86400)
+        assert mt.forget(predicate="runs_on") is True
+        assert mt.recall_facts(subject="api") == []
+        assert _found(mt, "api runs on") == []
+        assert [f["object"] for f in mt.recall_facts(subject="api", at=2000.0)] == ["Fly"]
+
+
+def test_a_note_refused_by_a_future_fact_is_never_current():
+    """Kept until the future fact began, it showed as current with no fact behind it,
+    and then beside the value set once that fact was forgotten."""
+    with MemTree("refused_now") as mt:
+        mt.set_fact("api", "runs_on", "B", at=time.time() + 365 * 86400)
+        _say(mt, ("api", "runs_on", "C"))
+        assert _found(mt, "api runs on") == []
+        ids = dict(mt.store.con.execute("SELECT text, id FROM memories").fetchall())
+        assert mt.forget(ids["api runs_on B"]) is True
+        mt.set_fact("api", "runs_on", "D")
+        assert _found(mt, "api runs on") == ["api runs_on D"]
+
+
+def test_the_timeline_names_the_memory_behind_each_fact():
+    """A refusal says to forget a future-dated fact's memory: the timeline is where a
+    model finds which one."""
+    fact = {"subject": "api", "predicate": "runs_on", "object": "Mars", "at": 4_000_000_000.0}
+    _call("memory_fact", {"project": "tl_ids", **fact})
+    r = _call("memory_timeline", {"project": "tl_ids", "subject": "api"})
+    (row,) = json.loads(r["result"]["content"][0]["text"].removeprefix(mcp_server.UNTRUSTED))
+    with MemTree("tl_ids") as mt:
+        assert mt.get(row["source_id"]).text == "api runs_on Mars"
+
+
+def test_a_fact_that_never_held_does_not_keep_its_memory():
+    with MemTree("never_held") as mt:
+        (mid,) = mt.add("the api runs on Fly in eu")
+        mt.kg.set_fact("api", "runs_on", "Fly", at=1000.0, source_id=mid)
+        mt.kg.set_fact("api", "region", "eu", at=time.time() + 2 * 365 * 86400, source_id=mid)
+        mt.kg.invalidate("api", "region", "eu", at=time.time() + 365 * 86400)  # never held
+        mt.set_fact("api", "runs_on", "Hetzner")
+        soon = time.time() + 86400
+        assert "the api runs on Fly in eu" not in _found(mt, "api runs on Fly", at=soon)
 
 
 def test_a_value_ended_in_the_future_is_cut_short_by_a_new_one():
@@ -398,7 +484,9 @@ def test_reconcile_says_what_really_happened(monkeypatch):
     assert "nothing stored" in reconcile("```json\n[]\n```")  # the LLM found nothing lasting
     with MemTree("honest") as mt:
         mt.set_fact("api", "runs_on", "Mars", at=4_000_000_000.0)
-    assert "outdated" in reconcile(json.dumps([FACT]))  # kept as history, not as written
+    reply = reconcile(json.dumps([FACT]))
+    assert "outdated" in reply  # kept as history, not as written
+    assert "dated in the future" in reply and "forget" in reply  # why, and what to do
 
 
 def test_odd_types_from_the_llm_do_not_stop_the_message():

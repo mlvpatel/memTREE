@@ -34,7 +34,7 @@ CREATE TABLE IF NOT EXISTS memories (
     dim        INTEGER,
     entities   TEXT,                     -- json array
     valid_from REAL NOT NULL,
-    invalid_at REAL,                     -- NULL = still valid
+    invalid_at REAL,                     -- NULL = no end recorded
     source     TEXT,
     ts         REAL NOT NULL
 );

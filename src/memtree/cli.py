@@ -8,6 +8,7 @@ import argparse
 import json
 import subprocess
 import sys
+import time
 from typing import Optional
 
 from .core import MemTree
@@ -161,8 +162,13 @@ def main(argv: Optional[list[str]] = None) -> int:
             )
         elif args.cmd == "timeline":
             rows = mt.timeline(args.subject)
+            now = time.time()
             for f in rows:
-                state = "valid" if f["invalid_at"] is None else "ended"
+                end, start = f["invalid_at"], f["valid_from"]
+                if end is not None and end <= max(now, start):
+                    state = "ended"
+                else:
+                    state = "planned" if start > now else "current"
                 print(f"[{state}] {f['subject']} {f['predicate']} {f['object']}")
             if not rows:
                 print("(none)")

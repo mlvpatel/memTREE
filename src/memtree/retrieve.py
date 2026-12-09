@@ -8,6 +8,7 @@ by construction).
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass, replace
 from typing import Callable, Optional
 
@@ -49,6 +50,7 @@ def search(
     if k <= 0:
         raise MemTreeError(f"k must be a positive integer, got {k}")
     at = validate_at(at)  # a NaN/inf as-of filter would silently match nothing
+    at = time.time() if at is None else at  # current = true now, read once
     if threshold is None:
         threshold = get_profile().grounding_threshold
 
@@ -91,9 +93,7 @@ def search(
     return RetrievalResult(ordered[:k], refused=False)
 
 
-def _valid_at(r: Record, tier: Optional[str], at: Optional[float]) -> bool:
+def _valid_at(r: Record, tier: Optional[str], at: float) -> bool:
     if tier and r.tier != tier:
         return False
-    if at is None:
-        return r.invalid_at is None
     return r.valid_from <= at and (r.invalid_at is None or r.invalid_at > at)

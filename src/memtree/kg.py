@@ -86,20 +86,31 @@ class KnowledgeGraph:
         return inserted
 
     def _close(self, where: str, params: tuple, at: float) -> int:
-        """Close the valid edges matching `where` (a fixed fragment) and retire each
-        memory that stated nothing else still true: search reads memories, so one left
-        behind would keep presenting the old fact as current."""
+        """Close the valid edges matching `where` (a fixed fragment), bring forward any
+        end still ahead of `at` and now (a value due to end later is current too), and
+        retire each memory that states nothing still open, at its latest fact's end:
+        search reads memories, so one left behind would keep presenting the old fact as
+        current."""
         match = " WHERE invalid_at IS NULL AND " + where
         sources = self.con.execute("SELECT DISTINCT source_id FROM edges" + match, params)
         stated_by = [r["source_id"] for r in sources if r["source_id"]]
         closed = self.con.execute("UPDATE edges SET invalid_at=?" + match, (at, *params)).rowcount
+        closed += self._cut_ends(where, params, at, ahead_of=time.time())
         for mid in stated_by:
-            still_true = self.con.execute(
-                "SELECT 1 FROM edges WHERE source_id=? AND invalid_at IS NULL", (mid,)
-            ).fetchone()
-            if still_true is None:
-                retire_memory(self.con, mid, at)
+            end = self._memory_end(mid, at)
+            if end is not None:
+                retire_memory(self.con, mid, end)
         return int(closed)
+
+    def _memory_end(self, mid: str, at: float) -> Optional[float]:
+        """When a memory stops being true: the latest end among the facts it states that
+        held (`at` if none did), or None while one of them is still open."""
+        return self.con.execute(
+            "SELECT CASE WHEN COUNT(*) = COUNT(invalid_at) THEN"
+            " COALESCE(MAX(CASE WHEN invalid_at > valid_from THEN invalid_at END), ?) END"
+            " AS v FROM edges WHERE source_id=?",
+            (at, mid),
+        ).fetchone()["v"]
 
     def _close_edges(self, subject: str, predicate: str, obj: Optional[str], at: float) -> int:
         if obj is None:
@@ -128,8 +139,9 @@ class KnowledgeGraph:
         ).fetchone()["v"]
         if newest is not None and at < newest:
             fix = (
-                "it is dated in the future: if that is wrong, forget its memory "
-                "(or invalidate it) first"
+                "it is dated in the future, so not current yet (the subject's timeline "
+                "shows it, with its memory as source_id): if that is wrong, forget that "
+                "memory (or invalidate the fact) first"
                 if newest > now
                 else "use query(at=...) to read history — never rewrite it"
             )
@@ -140,8 +152,8 @@ class KnowledgeGraph:
             )
 
     def current(self, subject: str, predicate: str, obj: str) -> Optional[sqlite3.Row]:
-        """The valid edge for exactly this fact, if it is true now — not merely the
-        newest row, which may be an already-invalidated edge."""
+        """The open edge for exactly this fact, the one a write closes or keeps — not
+        merely the newest row, which may be an already-invalidated edge."""
         return self.con.execute(
             "SELECT * FROM edges WHERE subject=? AND predicate=? AND object=? "
             "AND invalid_at IS NULL",
@@ -170,27 +182,27 @@ class KnowledgeGraph:
             self._audit("edge_invalidate", subject, predicate, detail, at)
         self._cut_ends("subject=? AND predicate=?", (subject, predicate), at)
 
-    def _cut_ends(self, where: str, params: tuple, at: float) -> None:
-        """Bring forward to `at` every end still ahead of it among the edges matching
-        `where` (a fixed fragment) that held, and the end of each memory stating one."""
+    def _cut_ends(
+        self, where: str, params: tuple, at: float, *, ahead_of: Optional[float] = None
+    ) -> int:
+        """Bring forward to `at` every end later than `at` (and than `ahead_of`, so an
+        end already past stays recorded) among the edges matching `where` (a fixed
+        fragment) that held, and the end of each memory stating one. Returns how many."""
+        after = at if ahead_of is None else max(at, ahead_of)
         due = self.con.execute(
             "SELECT rowid, subject, predicate, object, invalid_at, source_id FROM edges WHERE "
             + where
             + " AND invalid_at > ? AND invalid_at > valid_from",
-            (*params, at),
+            (*params, after),
         ).fetchall()
         for e in due:
             self.con.execute("UPDATE edges SET invalid_at=? WHERE rowid=?", (at, e["rowid"]))
             detail = {"object": e["object"], "at": at, "was": e["invalid_at"]}
             self._audit("edge_invalidate", e["subject"], e["predicate"], detail, at)
-            if e["source_id"]:  # it ends when the last fact it states ends
-                end = self.con.execute(
-                    "SELECT CASE WHEN COUNT(*) = COUNT(invalid_at) THEN MAX(invalid_at) END"
-                    " AS v FROM edges WHERE source_id=?",
-                    (e["source_id"],),
-                ).fetchone()["v"]
-                if end is not None:
-                    cut_memory_short(self.con, e["source_id"], end)
+            end = self._memory_end(e["source_id"], at) if e["source_id"] else None
+            if end is not None:
+                cut_memory_short(self.con, e["source_id"], end)
+        return len(due)
 
     def assert_edge(
         self, subject: str, predicate: str, obj: str, at: float, source_id: Optional[str]
@@ -214,12 +226,20 @@ class KnowledgeGraph:
             ).fetchall()
             for e in stated:
                 self._close_edges(e["subject"], e["predicate"], e["object"], when)
-            self._cut_ends("source_id=?", (mid,), when)
+            self._cut_ends("source_id=?", (mid,), when, ahead_of=time.time())
             return True
 
-    def next_start(self, subject: str, predicate: str, at: float) -> float:
-        """When the pair's next value that held began after `at`, else `at`: how long a
-        note refused as outdated stays history without overlapping a value."""
+    def outdated_until(self, subject: str, predicate: str, at: float) -> float:
+        """How long a note dated `at`, refused as outdated, stays history: until the
+        pair's next value began, and not at all if a value held at `at`. Either way it
+        never shows beside a value."""
+        held = self.con.execute(
+            "SELECT 1 FROM edges WHERE subject=? AND predicate=? AND valid_from <= ?"
+            " AND (invalid_at IS NULL OR invalid_at > ?) LIMIT 1",
+            (subject, predicate, at, at),
+        ).fetchone()
+        if held is not None:
+            return at
         row = self.con.execute(
             "SELECT MIN(valid_from) AS v FROM edges WHERE subject=? AND predicate=?"
             " AND valid_from > ? AND (invalid_at IS NULL OR invalid_at > valid_from)",
@@ -297,11 +317,9 @@ class KnowledgeGraph:
         if predicate:
             clause.append("predicate=?")
             params.append(predicate)
-        if at is not None:
-            clause.append("valid_from<=? AND (invalid_at IS NULL OR invalid_at>?)")
-            params += [at, at]
-        else:
-            clause.append("invalid_at IS NULL")
+        at = time.time() if at is None else at  # current = true now
+        clause.append("valid_from<=? AND (invalid_at IS NULL OR invalid_at>?)")
+        params += [at, at]
         # clause = fixed fragments; newest-first with a stable rowid tie-break so
         # recall_facts()[0] is deterministic when valid_from values collide.
         sql = (

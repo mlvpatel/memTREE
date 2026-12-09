@@ -428,8 +428,7 @@ class Store:
         return self.con.execute("SELECT COUNT(*) AS c FROM memories").fetchone()["c"]
 
     def _valid_clause(self, at: Optional[float]) -> tuple[str, list]:
-        if at is None:
-            return "invalid_at IS NULL", []
+        at = time.time() if at is None else at  # current = true now
         return "valid_from<=? AND (invalid_at IS NULL OR invalid_at>?)", [at, at]
 
     def vector_candidates(

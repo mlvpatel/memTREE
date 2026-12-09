@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import sys
+import time
 from typing import Optional
 
 from .config import get_profile
@@ -40,6 +41,7 @@ class MemTree:
         infer: bool = False,
         at: Optional[float] = None,
         entities: Optional[list] = None,
+        refused: Optional[list[str]] = None,
     ) -> list[str]:
         if tier not in TIERS:
             raise MemTreeError(f"invalid tier {tier!r}; expected one of {TIERS}")
@@ -61,6 +63,7 @@ class MemTree:
             source=source,
             at=at,
             entities=entities,
+            refused=refused,
         )
 
     def search(
@@ -100,9 +103,17 @@ class MemTree:
         return self.store.purge(mid)
 
     def reconcile(
-        self, observation: str, *, source: Optional[str] = None, at: Optional[float] = None
+        self,
+        observation: str,
+        *,
+        source: Optional[str] = None,
+        at: Optional[float] = None,
+        refused: Optional[list[str]] = None,
     ) -> list[str]:
-        return self.add(observation, tier="semantic", source=source, infer=True, at=at)
+        """`refused` collects why any fact was refused as out of order."""
+        return self.add(
+            observation, tier="semantic", source=source, infer=True, at=at, refused=refused
+        )
 
     # ---- temporal knowledge graph (deterministic, no LLM required) ----
     def set_fact(
@@ -152,9 +163,12 @@ class MemTree:
             row["tier"]: row["c"]
             for row in con.execute("SELECT tier, COUNT(*) c FROM memories GROUP BY tier")
         }
-        active = con.execute("SELECT COUNT(*) c FROM memories WHERE invalid_at IS NULL").fetchone()[
-            "c"
-        ]
+        now = time.time()  # active = true now
+        active = con.execute(
+            "SELECT COUNT(*) c FROM memories WHERE valid_from<=? AND "
+            "(invalid_at IS NULL OR invalid_at>?)",
+            (now, now),
+        ).fetchone()["c"]
         edges = con.execute("SELECT COUNT(*) c FROM edges").fetchone()["c"]
         requested = os.environ.get("MEMTREE_EMBED") or get_profile().embedder
         runtime = getattr(self.embedder, "model", None)

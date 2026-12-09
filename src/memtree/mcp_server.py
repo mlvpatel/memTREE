@@ -58,8 +58,9 @@ TOOLS = [
     ),
     (
         "memory_fact",
-        "Set the ONE current value of subject+predicate; the previous value stops being "
-        "current but stays in history. For things with several values at once, use memory_add",
+        "Set the ONE current value of subject+predicate from `at` (default now); the previous "
+        "value stops being current then but stays in history. For things with several values "
+        "at once, use memory_add",
         {"subject": _STR, "predicate": _STR, "object": _STR, "at": _NUM, "source": _STR},
         ["subject", "predicate", "object"],
     ),
@@ -90,7 +91,7 @@ TOOLS = [
     ),
 ]
 
-_FACT_KEYS = ("subject", "predicate", "object", "valid_from", "invalid_at")
+_FACT_KEYS = ("subject", "predicate", "object", "valid_from", "invalid_at", "source_id")
 
 
 def _tools_list() -> dict:
@@ -204,7 +205,8 @@ def _call(name: str, args: dict) -> dict:
                 return _text("error: 'id' or 'predicate' is required", is_error=True)
             return _text("invalidated" if ok else "(not found or already invalid)")
         if name == "memory_reconcile":
-            ids = mt.reconcile(args.get("observation", ""))
+            refused: list[str] = []
+            ids = mt.reconcile(args.get("observation", ""), refused=refused)
             if not ids:
                 return _text("nothing stored: the LLM found no lasting facts in it")
             stated = sum(f["source_id"] in ids for f in mt.recall_facts())
@@ -213,7 +215,8 @@ def _call(name: str, args: dict) -> dict:
                 how = (
                     "stored as written, no facts extracted"
                     if kept
-                    else ("already outdated, kept as history: a newer fact is on record")
+                    else "already outdated, kept as history: "
+                    + ("; ".join(refused) or "a newer fact is on record")
                 )
                 return _text(f"{how}: {','.join(ids)}")
             return _text(f"reconciled into {stated} fact(s): {','.join(ids)}")
