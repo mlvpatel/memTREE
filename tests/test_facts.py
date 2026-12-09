@@ -205,6 +205,45 @@ def test_now_is_read_once_per_write(monkeypatch, writer):
         assert [f["object"] for f in mt.recall_facts(subject="api")] == ["Hetzner"]
 
 
+def test_a_refused_note_stays_history_until_the_next_value_began():
+    """reconcile keeps an outdated fact's note as history. It ended at the refusal's
+    bound, which can be an end or now, so as-of search showed it beside the value."""
+    with MemTree("refused_note") as mt:
+        mt.set_fact("api", "runs_on", "B", at=1000.0)
+        mt.kg.invalidate("api", "runs_on", "B", at=time.time() + 365 * 86400)
+        _say(mt, ("api", "runs_on", "C"), at=500.0)
+        assert _found(mt, "api runs on", at=700.0) == ["api runs_on C"]
+        assert _found(mt, "api runs on", at=2000.0) == ["api runs_on B"]
+
+
+def test_forget_ends_a_fact_that_was_due_to_end_later():
+    with MemTree("forget_due") as mt:
+        mt.set_fact("api", "runs_on", "Fly", at=1000.0)
+        mt.kg.invalidate("api", "runs_on", "Fly", at=time.time() + 365 * 86400)
+        (fly,) = mt.search("api runs on", threshold=0.0, at=time.time()).records
+        assert mt.forget(fly.id) is True
+        soon = time.time() + 86400
+        assert mt.recall_facts(subject="api", at=soon) == []
+        assert _found(mt, "api runs on", at=soon) == []
+
+
+def test_the_forget_hint_can_be_followed():
+    """Venus ended Mars; with Venus forgotten, Mars still blocked the pair, and Mars,
+    already due to end, could not be forgotten: blocked for ten years."""
+    future = time.time() + 10 * 365 * 86400
+    with MemTree("hint") as mt:
+        for obj, at in (("Fly", 1000.0), ("Mars", future), ("Venus", future + 86400)):
+            mt.set_fact("api", "runs_on", obj, at=at)
+        ids = dict(mt.store.con.execute("SELECT text, id FROM memories").fetchall())
+        assert mt.forget(ids["api runs_on Venus"]) is True
+        with pytest.raises(MemTreeError, match="forget"):
+            mt.set_fact("api", "runs_on", "Hetzner")
+        assert mt.forget(ids["api runs_on Mars"]) is True
+        mt.set_fact("api", "runs_on", "Hetzner")
+        later = mt.recall_facts(subject="api", at=future + 2 * 86400)
+        assert [f["object"] for f in later] == ["Hetzner"]
+
+
 def test_a_value_ended_in_the_future_is_cut_short_by_a_new_one():
     now = time.time()
     with MemTree("planned_end") as mt:

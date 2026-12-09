@@ -136,14 +136,19 @@ def retire_memory(con: sqlite3.Connection, mid: str, at: float) -> bool:
     return True
 
 
-def cut_memory_short(con: sqlite3.Connection, mid: str, at: float) -> None:
-    """Bring a retired memory's end forward to `at`, audited. Caller owns the transaction."""
-    cur = con.execute("UPDATE memories SET invalid_at=? WHERE id=? AND invalid_at>?", (at, mid, at))
-    if cur.rowcount:
-        con.execute(
-            "INSERT INTO history(id,mid,event,old_text,new_text,ts) VALUES(?,?,?,?,?,?)",
-            (uuid.uuid4().hex, mid, "invalidate", None, None, at),
-        )
+def cut_memory_short(con: sqlite3.Connection, mid: str, at: float) -> bool:
+    """Bring a memory's end, if it is later than `at`, forward to `at`, audited with the
+    old end; False if there was none. Caller owns the transaction."""
+    row = con.execute("SELECT invalid_at FROM memories WHERE id=? AND invalid_at>?", (mid, at))
+    was = row.fetchone()
+    if was is None:
+        return False
+    con.execute("UPDATE memories SET invalid_at=? WHERE id=?", (at, mid))
+    con.execute(
+        "INSERT INTO history(id,mid,event,old_text,new_text,ts) VALUES(?,?,?,?,?,?)",
+        (uuid.uuid4().hex, mid, "invalidate", None, json.dumps({"was": was["invalid_at"]}), at),
+    )
+    return True
 
 
 class Store:

@@ -168,15 +168,21 @@ class KnowledgeGraph:
         if closed:
             detail = {"object": None, "at": at, "closed": closed}
             self._audit("edge_invalidate", subject, predicate, detail, at)
+        self._cut_ends("subject=? AND predicate=?", (subject, predicate), at)
+
+    def _cut_ends(self, where: str, params: tuple, at: float) -> None:
+        """Bring forward to `at` every end still ahead of it among the edges matching
+        `where` (a fixed fragment) that held, and the end of each memory stating one."""
         due = self.con.execute(
-            "SELECT rowid, object, invalid_at, source_id FROM edges WHERE subject=?"
-            " AND predicate=? AND invalid_at > ? AND invalid_at > valid_from",
-            (subject, predicate, at),
+            "SELECT rowid, subject, predicate, object, invalid_at, source_id FROM edges WHERE "
+            + where
+            + " AND invalid_at > ? AND invalid_at > valid_from",
+            (*params, at),
         ).fetchall()
         for e in due:
             self.con.execute("UPDATE edges SET invalid_at=? WHERE rowid=?", (at, e["rowid"]))
             detail = {"object": e["object"], "at": at, "was": e["invalid_at"]}
-            self._audit("edge_invalidate", subject, predicate, detail, at)
+            self._audit("edge_invalidate", e["subject"], e["predicate"], detail, at)
             if e["source_id"]:  # it ends when the last fact it states ends
                 end = self.con.execute(
                     "SELECT CASE WHEN COUNT(*) = COUNT(invalid_at) THEN MAX(invalid_at) END"
@@ -196,18 +202,30 @@ class KnowledgeGraph:
             self.reopen(subject, predicate, obj, at, source_id)
 
     def forget_memory(self, mid: str, *, at: Optional[float] = None) -> bool:
-        """Retire a memory and close every fact it states, so `recall` stops too."""
+        """Retire a memory and close every fact it states, so `recall` stops too. One
+        already due to end later ends now instead, and so do its facts."""
         at = validate_at(at)
         with immediate(self.con):
             when = time.time() if at is None else at
-            if not retire_memory(self.con, mid, when):
+            if not (retire_memory(self.con, mid, when) or cut_memory_short(self.con, mid, when)):
                 return False
             stated = self.con.execute(
                 "SELECT * FROM edges WHERE source_id=? AND invalid_at IS NULL", (mid,)
             ).fetchall()
             for e in stated:
                 self._close_edges(e["subject"], e["predicate"], e["object"], when)
+            self._cut_ends("source_id=?", (mid,), when)
             return True
+
+    def next_start(self, subject: str, predicate: str, at: float) -> float:
+        """When the pair's next value that held began after `at`, else `at`: how long a
+        note refused as outdated stays history without overlapping a value."""
+        row = self.con.execute(
+            "SELECT MIN(valid_from) AS v FROM edges WHERE subject=? AND predicate=?"
+            " AND valid_from > ? AND (invalid_at IS NULL OR invalid_at > valid_from)",
+            (subject, predicate, at),
+        ).fetchone()
+        return at if row["v"] is None else float(row["v"])
 
     def invalidate(
         self, subject: str, predicate: str, obj: Optional[str] = None, *, at: Optional[float] = None

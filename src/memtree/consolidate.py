@@ -102,10 +102,13 @@ def consolidate(
             mids.append(mid)
             said.add(fact[:2])
         except FactOrderError as e:
-            # Already outdated (rules T1/T4): keep it as history, which ended when the
-            # newer fact began, and go on. Stored as current it would contradict that
-            # fact, and nothing would ever retire it.
-            mids.append(keep(ftext, until=e.newest))
+            # Already outdated (rules T1/T4): keep it as history until the pair's next
+            # value began (for no time at all if none began later: a value held then),
+            # and go on. Not the refusal's bound: that can be an end, or now, so as-of
+            # reads would show the note beside a value. Stored as current it would
+            # contradict that value, and nothing would ever retire it.
+            start = time.time() if at is None else at
+            mids.append(keep(ftext, until=kg.next_start(fact[0], fact[1], start)))
             print(f"memTREE: skipped KG fact for memory {mids[-1]}: {e}", file=sys.stderr)
     return list(dict.fromkeys(mids))  # a repeated fact is the same memory
 
