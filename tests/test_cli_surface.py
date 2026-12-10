@@ -2,6 +2,7 @@
 timeline + refusal) so the user-facing contract is locked."""
 
 from memtree.cli import main
+from memtree.core import MemTree
 
 
 def test_add_search_get_forget_stats(capsys):
@@ -56,3 +57,24 @@ def test_timeline_shows_when_a_value_ends(capsys):
     fly, mars = capsys.readouterr().out.splitlines()
     assert fly.startswith("[current] api runs_on Fly") and "until 2096-10-02" in fly
     assert mars.startswith("[planned] api runs_on Mars") and "until" not in mars
+
+
+def test_timeline_gives_no_end_to_a_value_that_never_held(capsys):
+    """A future value forgotten today printed "until today", as if it had held."""
+    with MemTree("cli_never") as mt:
+        mt.set_fact("api", "runs_on", "Mars", at=4_000_000_000.0)
+        mt.forget(mt.search("api runs on", threshold=0.0, at=4_000_000_001.0).records[0].id)
+    main(["timeline", "--project", "cli_never", "--subject", "api"])
+    assert capsys.readouterr().out.splitlines() == ["[ended] api runs_on Mars"]
+
+
+def test_timeline_survives_an_end_beyond_year_9999(capsys):
+    """Stores from before timestamps were validated can hold one (a millisecond epoch)."""
+    with MemTree("cli_far") as mt:
+        mt.set_fact("api", "runs_on", "Fly", at=1000.0)
+        mt.store.con.execute("UPDATE edges SET invalid_at=1.8e12")
+        mt.store.con.commit()
+    main(["timeline", "--project", "cli_far", "--subject", "api"])
+    assert capsys.readouterr().out.splitlines() == [
+        "[current] api runs_on Fly (until 1800000000000)"
+    ]

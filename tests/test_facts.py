@@ -16,7 +16,8 @@ from memtree.consolidate import consolidate
 from memtree.core import MemTree
 from memtree.errors import MemTreeError
 from memtree.mcp_server import handle
-from memtree.schema import CLOCK_STEP_BACK, clock
+from memtree.schema import CLOCK_STEP_BACK, clock, immediate
+from memtree.store import retire_memory
 
 
 def test_core_supersede_and_asof():
@@ -515,7 +516,7 @@ def test_the_refusal_says_how_to_bring_the_old_value_back():
     with MemTree("hint_back") as mt:
         mt.set_fact("api", "runs_on", "Fly")
         mt.set_fact("api", "runs_on", "Mars", at=time.time() + 30 * 86400)
-        with pytest.raises(MemTreeError, match="memory_fact"):
+        with pytest.raises(MemTreeError, match=r"set_fact / memory_fact"):
             mt.set_fact("api", "runs_on", "Fly")
 
 
@@ -527,6 +528,61 @@ def test_a_memory_that_states_facts_is_not_retired_alone():
         with pytest.raises(MemTreeError, match="forget"):
             mt.store.invalidate(hit.id)
         assert _found(mt, "api runs on") == ["api runs_on Fly"]
+
+
+def test_forget_ends_the_facts_of_a_memory_retired_alone():
+    """A memory retired by itself (an older Store.invalidate) left its fact open, and
+    forgetting it returned False and left it so: a dead end."""
+    with MemTree("retired_alone") as mt:
+        mt.set_fact("api", "runs_on", "Mars", at=time.time() + 86400)
+        mid = _ids(mt)["api runs_on Mars"]
+        with immediate(mt.store.con):
+            retire_memory(mt.store.con, mid, time.time())
+        assert mt.forget(mid) is True
+        mt.set_fact("api", "runs_on", "Fly")
+        assert [f["object"] for f in mt.recall_facts(subject="api")] == ["Fly"]
+        assert mt.forget(mid) is False  # nothing left to end
+
+
+def test_store_invalidate_of_a_retired_memory_is_a_no_op():
+    """It raised for a fact's memory retired long ago, pointing to a forget that does
+    nothing."""
+    with MemTree("inv_retired") as mt:
+        mt.set_fact("db", "is", "pg", at=1000.0)
+        mt.set_fact("db", "is", "mysql", at=2000.0)
+        assert mt.store.invalidate(_ids(mt)["db is pg"]) is False
+
+
+def test_store_invalidate_leaves_an_ended_note_as_recorded():
+    """Dated before a note's recorded end, it cut that end back: rewriting history."""
+    with MemTree("inv_ended") as mt:
+        vec = mt.embedder.embed(["an old note"])[0]
+        end = time.time() - 86400
+        mid = mt.store.add(
+            "an old note",
+            embedding=vec,
+            model=mt.embedder.model,
+            dim=mt.embedder.dim,
+            valid_from=1000.0,
+            invalid_at=end,
+        )
+        assert mt.store.invalidate(mid, at=1500.0) is False
+        assert mt.get(mid).invalid_at == end
+
+
+def test_store_invalidate_ends_a_note_due_to_end_later():
+    with MemTree("inv_due") as mt:
+        vec = mt.embedder.embed(["a plain note"])[0]
+        mid = mt.store.add(
+            "a plain note",
+            embedding=vec,
+            model=mt.embedder.model,
+            dim=mt.embedder.dim,
+            invalid_at=time.time() + 86400,
+        )
+        assert _found(mt, "a plain note") == ["a plain note"]
+        assert mt.store.invalidate(mid) is True
+        assert _found(mt, "a plain note") == []
 
 
 def test_a_refused_fact_leaves_no_memory():
@@ -644,6 +700,31 @@ def test_reconcile_says_what_really_happened(monkeypatch):
     reply = reconcile(json.dumps([FACT]))
     assert "outdated" in reply  # kept as history, not as written
     assert "dated in the future" in reply and "forget" in reply  # why, and what to do
+
+
+@pytest.mark.parametrize(
+    "items",
+    [
+        [{"subject": "api", "predicate": "region", "object": "eu"}],
+        [{"text": "the team likes Hetzner"}],
+    ],
+    ids=["beside a fact", "beside a note"],
+)
+def test_reconcile_reports_every_refusal(monkeypatch, items):
+    """A refusal and its hint were dropped whenever the same note stored anything else,
+    and beside a plain note the reply said only "stored as written"."""
+    refused = {"subject": "api", "predicate": "runs_on", "object": "Hetzner"}
+    reply = json.dumps([*items, refused])
+    fake = type("LLM", (), {"generate": lambda self, s, u: type("R", (), {"text": reply})})
+    monkeypatch.setitem(mcp_server._shared(), "llm", fake())
+    with MemTree("mixed") as mt:
+        mt.set_fact("api", "runs_on", "Fly")
+        mt.set_fact("api", "runs_on", "Mars", at=4_000_000_000.0)
+    r = _call("memory_reconcile", {"project": "mixed", "observation": NOTE})
+    lines = r["result"]["content"][0]["text"].splitlines()
+    assert any(line.startswith(("reconciled into 1", "stored as written")) for line in lines)
+    assert any(line.startswith("already outdated") for line in lines)
+    assert any(line.startswith("refused:") and "dated in the future" in line for line in lines)
 
 
 def test_odd_types_from_the_llm_do_not_stop_the_message():

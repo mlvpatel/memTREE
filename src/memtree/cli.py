@@ -79,6 +79,15 @@ def _build_parser() -> argparse.ArgumentParser:
     return p
 
 
+def _iso(t: float) -> str:
+    """UTC ISO time, or the raw number for one datetime cannot hold: stores from before
+    timestamps were validated can have a millisecond epoch in them."""
+    try:
+        return datetime.fromtimestamp(t, tz=timezone.utc).isoformat(timespec="seconds")
+    except (ValueError, OverflowError, OSError):
+        return f"{t:.0f}"
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     args = _build_parser().parse_args(argv)
 
@@ -171,9 +180,8 @@ def main(argv: Optional[list[str]] = None) -> int:
                 else:
                     state = "planned" if start > now else "current"
                 until = ""
-                if end is not None:  # a current value may still be due to end
-                    when = datetime.fromtimestamp(end, tz=timezone.utc)
-                    until = f" (until {when.isoformat(timespec='seconds')})"
+                if end is not None and end > start:  # one that never held has no end to show
+                    until = f" (until {_iso(end)})"
                 print(f"[{state}] {f['subject']} {f['predicate']} {f['object']}{until}")
             if not rows:
                 print("(none)")

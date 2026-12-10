@@ -140,8 +140,9 @@ class KnowledgeGraph:
             fix = (
                 "it is dated in the future, so not current yet (the subject's timeline "
                 "shows it, with its memory as source_id): if that is wrong, forget that "
-                "memory (or invalidate the fact), then set the value it was to replace "
-                "again with memory_fact, which clears the end it planned (reconcile keeps it)"
+                "memory (or invalidate the fact) first. A value it was to replace still ends "
+                "where it was to begin until set again (set_fact / memory_fact); reconcile "
+                "keeps that end"
                 if newest > now
                 else "use query(at=...) to read history — never rewrite it"
             )
@@ -257,15 +258,17 @@ class KnowledgeGraph:
         with immediate(self.con):
             now = tick(self.con)
             when = now if at is None else at
-            if not (retire_memory(self.con, mid, when) or cut_memory_short(self.con, mid, when)):
-                return False
+            ended = retire_memory(self.con, mid, when) or cut_memory_short(self.con, mid, when)
+            # Its facts end too, even if the memory was retired alone before: left open,
+            # recall would keep what search dropped, and nothing would end them.
             stated = self.con.execute(
                 "SELECT * FROM edges WHERE source_id=? AND invalid_at IS NULL", (mid,)
             ).fetchall()
-            for e in stated:
-                self._close_edges(e["subject"], e["predicate"], e["object"], when)
-            self._cut_ends("source_id=?", (mid,), when, ahead_of=now)
-            return True
+            closed = sum(
+                self._close_edges(e["subject"], e["predicate"], e["object"], when) for e in stated
+            )
+            closed += self._cut_ends("source_id=?", (mid,), when, ahead_of=now)
+            return ended or closed > 0
 
     def outdated_until(self, subject: str, predicate: str, at: float) -> float:
         """How long a note dated `at`, refused as outdated, stays history: until the

@@ -330,16 +330,22 @@ class Store:
         return mid
 
     def invalidate(self, mid: str, *, at: Optional[float] = None) -> bool:
-        """Retire a memory that states no facts. One that does is forgotten with its
-        facts (`MemTree.forget`): retired alone, search would drop what recall keeps."""
+        """Retire a memory that states no facts, or end it sooner if it was due to end
+        later; False if it had already ended. One that states facts is forgotten with
+        them (`MemTree.forget`): retired alone, search would drop what recall keeps."""
         at = validate_at(at)
         with immediate(self.con):
+            now = tick(self.con)
+            when = now if at is None else at
+            row = self.con.execute("SELECT invalid_at FROM memories WHERE id=?", (mid,)).fetchone()
+            # Ended as of now, whatever `at` says: a recorded end is history, never moved.
+            if row is None or (row["invalid_at"] is not None and row["invalid_at"] <= now):
+                return False
             if self.con.execute("SELECT 1 FROM edges WHERE source_id=?", (mid,)).fetchone():
                 raise MemTreeError(
                     f"memory {mid} states facts: forget it with MemTree.forget, which ends them too"
                 )
-            now = tick(self.con)
-            return retire_memory(self.con, mid, now if at is None else at)
+            return retire_memory(self.con, mid, when) or cut_memory_short(self.con, mid, when)
 
     def purge(self, mid: str) -> bool:
         """Remove every copy of one memory's text — the ONE audited exception to

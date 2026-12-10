@@ -165,6 +165,27 @@ def _resolve_project(args: dict) -> str:
     return project
 
 
+def _reconcile_reply(mt: MemTree, ids: list[str], refused: list[str]) -> str:
+    """One line per outcome, each with its own ids, and the refusals on their own: a
+    reply that named only one outcome hid the rest, refusals and their hints included."""
+    con = mt.store.con
+    facts = [
+        i for i in ids if con.execute("SELECT 1 FROM edges WHERE source_id=?", (i,)).fetchone()
+    ]
+    rest = [mt.get(i) for i in ids if i not in facts]
+    notes = [r.id for r in rest if r and r.invalid_at is None]
+    history = [r.id for r in rest if r and r.invalid_at is not None]
+    lines = []
+    if facts:
+        lines.append(f"reconciled into {len(facts)} fact(s): {','.join(facts)}")
+    if notes:
+        lines.append(f"stored as written, no facts extracted: {','.join(notes)}")
+    if history:
+        lines.append(f"already outdated, kept as history: {','.join(history)}")
+        lines.append("refused: " + ("; ".join(refused) or "a newer fact is on record"))
+    return "\n".join(lines)
+
+
 def _call(name: str, args: dict) -> dict:
     project = _resolve_project(args)
     args = _coerce_numeric_args(args)
@@ -209,17 +230,7 @@ def _call(name: str, args: dict) -> dict:
             ids = mt.reconcile(args.get("observation", ""), refused=refused)
             if not ids:
                 return _text("nothing stored: the LLM found no lasting facts in it")
-            stated = sum(f["source_id"] in ids for f in mt.recall_facts())
-            if not stated:
-                kept = [r for r in map(mt.get, ids) if r and r.invalid_at is None]
-                how = (
-                    "stored as written, no facts extracted"
-                    if kept
-                    else "already outdated, kept as history: "
-                    + ("; ".join(refused) or "a newer fact is on record")
-                )
-                return _text(f"{how}: {','.join(ids)}")
-            return _text(f"reconciled into {stated} fact(s): {','.join(ids)}")
+            return _text(_reconcile_reply(mt, ids, refused))
         if name == "memory_fact":
             mt.set_fact(
                 args.get("subject", ""),

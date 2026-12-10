@@ -195,7 +195,7 @@ erDiagram
     history {
         text id PK
         text mid
-        text event "add|invalidate|reembed|edge_*"
+        text event "add|invalidate|restore|reembed|purge|edge_*"
         real ts
     }
 ```
