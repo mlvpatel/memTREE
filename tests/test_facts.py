@@ -585,6 +585,36 @@ def test_store_invalidate_ends_a_note_due_to_end_later():
         assert _found(mt, "a plain note") == []
 
 
+def test_forgetting_a_memory_leaves_the_same_fact_stated_by_another_alone():
+    """Fly now, Mars from day 10, Fly again from day 20: forgetting the day-20 Fly also
+    ended today's Fly, which another memory states, since facts closed by triple."""
+    day = 86400
+    with MemTree("same_triple") as mt:
+        now = time.time()
+        mt.set_fact("api", "runs_on", "Fly")
+        mt.set_fact("api", "runs_on", "Mars", at=now + 10 * day)
+        mt.set_fact("api", "runs_on", "Fly", at=now + 20 * day)
+        (later_fly,) = mt.store.con.execute(
+            "SELECT id FROM memories WHERE text='api runs_on Fly' ORDER BY valid_from DESC LIMIT 1"
+        ).fetchone()
+        assert mt.forget(later_fly) is True
+        for at, obj in ((None, "Fly"), (now + 5 * day, "Fly"), (now + 15 * day, "Mars")):
+            assert [f["object"] for f in mt.recall_facts(subject="api", at=at)] == [obj]
+
+
+def test_forget_dated_back_leaves_a_recorded_end_alone():
+    """Dated before a memory's recorded end, it moved that end, and the memory then
+    disagreed with its fact."""
+    with MemTree("forget_back") as mt:
+        mt.set_fact("api", "runs_on", "Fly", at=1000.0)
+        mt.set_fact("api", "runs_on", "Mars", at=2000.0)
+        fly = _ids(mt)["api runs_on Fly"]
+        assert mt.kg.forget_memory(fly, at=1500.0) is False
+        assert mt.get(fly).invalid_at == 2000.0
+        assert [f["object"] for f in mt.recall_facts(subject="api", at=1750.0)] == ["Fly"]
+        assert _found(mt, "api runs on", at=1750.0) == ["api runs_on Fly"]
+
+
 def test_a_refused_fact_leaves_no_memory():
     with MemTree("refused") as mt:
         mt.set_fact("api", "runs_on", "Hetzner", at=2000.0)
@@ -724,7 +754,29 @@ def test_reconcile_reports_every_refusal(monkeypatch, items):
     lines = r["result"]["content"][0]["text"].splitlines()
     assert any(line.startswith(("reconciled into 1", "stored as written")) for line in lines)
     assert any(line.startswith("already outdated") for line in lines)
-    assert any(line.startswith("refused:") and "dated in the future" in line for line in lines)
+    (history,) = [line.split(": ")[1] for line in lines if line.startswith("already outdated")]
+    assert any(
+        line.startswith(f"refused {history}: ") and "dated in the future" in line for line in lines
+    )
+    assert lines[0] == mcp_server.UNTRUSTED.strip()  # it echoes what the LLM extracted
+
+
+def test_reconcile_counts_facts_not_memories(monkeypatch):
+    """One memory states two facts; restating both said "reconciled into 1 fact(s)"."""
+    reply = json.dumps(
+        [
+            {"subject": "api", "predicate": "runs_on", "object": "Fly"},
+            {"subject": "api", "predicate": "region", "object": "eu"},
+        ]
+    )
+    fake = type("LLM", (), {"generate": lambda self, s, u: type("R", (), {"text": reply})})
+    monkeypatch.setitem(mcp_server._shared(), "llm", fake())
+    with MemTree("count_facts") as mt:
+        (mid,) = mt.add("the api runs on Fly in eu")
+        mt.kg.set_fact("api", "runs_on", "Fly", source_id=mid)
+        mt.kg.set_fact("api", "region", "eu", source_id=mid)
+    r = _call("memory_reconcile", {"project": "count_facts", "observation": NOTE})
+    assert r["result"]["content"][0]["text"] == f"reconciled into 2 fact(s): {mid}"
 
 
 def test_odd_types_from_the_llm_do_not_stop_the_message():

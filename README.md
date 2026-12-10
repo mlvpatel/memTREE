@@ -63,7 +63,7 @@ memtree search --project demo "what is my shoe size"               # → (no mem
 memtree fact     --project demo --subject me --predicate lives_in --object Paris
 memtree fact     --project demo --subject me --predicate lives_in --object Berlin   # supersedes
 memtree recall   --project demo --subject me --predicate lives_in                   # → Berlin
-memtree timeline --project demo --subject me                                        # → Paris (ended) + Berlin (valid)
+memtree timeline --project demo --subject me                                        # → [ended] … Paris (until …) + [current] … Berlin
 ```
 
 ---

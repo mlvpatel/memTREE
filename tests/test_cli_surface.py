@@ -78,3 +78,13 @@ def test_timeline_survives_an_end_beyond_year_9999(capsys):
     assert capsys.readouterr().out.splitlines() == [
         "[current] api runs_on Fly (until 1800000000000)"
     ]
+
+
+def test_timeline_survives_a_timestamp_that_is_not_a_number(capsys):
+    """Stores from before timestamps were validated can hold text where a time goes."""
+    with MemTree("cli_text") as mt:
+        mt.set_fact("api", "runs_on", "Fly", at=1000.0)
+        mt.store.con.execute("UPDATE edges SET invalid_at='abc'")
+        mt.store.con.commit()
+    main(["timeline", "--project", "cli_text", "--subject", "api"])
+    assert capsys.readouterr().out.splitlines() == ["[?] api runs_on Fly (until 'abc')"]

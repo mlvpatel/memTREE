@@ -138,3 +138,9 @@ def test_stats_names_the_reranker_in_use():
     assert st["reranker_requested"] == st["reranker"] == "stub-reranker"
     with MemTree("own_reranker", reranker=lambda q, recs: recs) as mt:
         assert mt.stats()["reranker"] == "function"  # one without a name still shows
+
+
+def test_toon_survives_a_time_that_is_not_a_number():
+    """Stores from before timestamps were validated can hold text where a time goes."""
+    recs = [dataclasses.replace(_rec("a", "x"), valid_from="abc"), _rec("b", "y")]  # type: ignore[arg-type]
+    assert _cells(to_toon(recs).splitlines()[1])[3] == "abc"

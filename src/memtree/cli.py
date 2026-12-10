@@ -175,13 +175,16 @@ def main(argv: Optional[list[str]] = None) -> int:
             now = clock(mt.store.con)
             for f in rows:
                 end, start = f["invalid_at"], f["valid_from"]
-                if end is not None and end <= max(now, start):
-                    state = "ended"
-                else:
-                    state = "planned" if start > now else "current"
-                until = ""
-                if end is not None and end > start:  # one that never held has no end to show
-                    until = f" (until {_iso(end)})"
+                try:
+                    if end is not None and end <= max(now, start):
+                        state = "ended"
+                    else:
+                        state = "planned" if start > now else "current"
+                    until = ""
+                    if end is not None and end > start:  # one that never held has no end
+                        until = f" (until {_iso(end)})"
+                except TypeError:  # text where a time goes: stores from before validation
+                    state, until = "?", "" if end is None else f" (until {end!r})"
                 print(f"[{state}] {f['subject']} {f['predicate']} {f['object']}{until}")
             if not rows:
                 print("(none)")

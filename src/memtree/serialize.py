@@ -25,6 +25,12 @@ def _esc(s: str) -> str:
     return quoted.translate(_LINE_BREAKS)
 
 
+def _when(t: object) -> str:
+    """Whole seconds, or the value as text where a store from before timestamps were
+    validated holds something that is not a number."""
+    return f"{t:.0f}" if isinstance(t, (int, float)) else _esc(str(t))
+
+
 def to_toon(records: List[Record]) -> str:
     if not records:
         return "records[0]{}:"
@@ -34,7 +40,7 @@ def to_toon(records: List[Record]) -> str:
             _esc(r.id),
             _esc(r.tier),
             _esc(r.text),
-            f"{r.valid_from:.0f}",
+            _when(r.valid_from),
             _esc(r.source or ""),
         ]
         lines.append("  " + " | ".join(cells))

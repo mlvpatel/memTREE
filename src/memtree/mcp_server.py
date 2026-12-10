@@ -166,23 +166,28 @@ def _resolve_project(args: dict) -> str:
 
 
 def _reconcile_reply(mt: MemTree, ids: list[str], refused: list[str]) -> str:
-    """One line per outcome, each with its own ids, and the refusals on their own: a
-    reply that named only one outcome hid the rest, refusals and their hints included."""
+    """One line per outcome, each with its own ids, and one per refusal, naming its note:
+    a reply that named only one outcome hid the rest, refusals and their hints included.
+    A refusal quotes what the LLM extracted, so the reply then carries the data frame."""
     con = mt.store.con
-    facts = [
-        i for i in ids if con.execute("SELECT 1 FROM edges WHERE source_id=?", (i,)).fetchone()
-    ]
+    stated = {
+        i: con.execute("SELECT COUNT(*) FROM edges WHERE source_id=?", (i,)).fetchone()[0]
+        for i in ids
+    }
+    facts = [i for i in ids if stated[i]]
     rest = [mt.get(i) for i in ids if i not in facts]
     notes = [r.id for r in rest if r and r.invalid_at is None]
     history = [r.id for r in rest if r and r.invalid_at is not None]
     lines = []
     if facts:
-        lines.append(f"reconciled into {len(facts)} fact(s): {','.join(facts)}")
+        n = sum(stated[i] for i in facts)
+        lines.append(f"reconciled into {n} fact(s): {','.join(facts)}")
     if notes:
         lines.append(f"stored as written, no facts extracted: {','.join(notes)}")
     if history:
         lines.append(f"already outdated, kept as history: {','.join(history)}")
-        lines.append("refused: " + ("; ".join(refused) or "a newer fact is on record"))
+        lines += [f"refused {r}" for r in refused] or ["refused: a newer fact is on record"]
+        return UNTRUSTED + "\n".join(lines)
     return "\n".join(lines)
 
 

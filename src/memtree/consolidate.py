@@ -46,7 +46,8 @@ def consolidate(
     refused: Optional[list[str]] = None,
 ) -> list[str]:
     """Store a note, or with `infer` the facts an LLM reads in it. Each fact refused as
-    out of order adds its reason to `refused`, when given."""
+    out of order adds "<id of the note kept as history>: <reason>" to `refused`, when
+    given."""
 
     def keep(t: str, until: Optional[float] = None) -> str:
         vec = embedder.embed([t])[0]
@@ -118,7 +119,7 @@ def consolidate(
             until = min(kg.outdated_until(fact[0], fact[1], start), now)
             mids.append(keep(ftext, until=until))
             if refused is not None:
-                refused.append(str(e))
+                refused.append(f"{mids[-1]}: {e}")  # which note, and why
             print(f"memTREE: skipped KG fact for memory {mids[-1]}: {e}", file=sys.stderr)
     return list(dict.fromkeys(mids))  # a repeated fact is the same memory
 
