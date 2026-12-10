@@ -8,6 +8,7 @@ import argparse
 import json
 import subprocess
 import sys
+from datetime import datetime, timezone
 from typing import Optional
 
 from .core import MemTree
@@ -169,7 +170,11 @@ def main(argv: Optional[list[str]] = None) -> int:
                     state = "ended"
                 else:
                     state = "planned" if start > now else "current"
-                print(f"[{state}] {f['subject']} {f['predicate']} {f['object']}")
+                until = ""
+                if end is not None:  # a current value may still be due to end
+                    when = datetime.fromtimestamp(end, tz=timezone.utc)
+                    until = f" (until {when.isoformat(timespec='seconds')})"
+                print(f"[{state}] {f['subject']} {f['predicate']} {f['object']}{until}")
             if not rows:
                 print("(none)")
         elif args.cmd == "reembed":

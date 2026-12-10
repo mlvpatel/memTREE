@@ -330,8 +330,14 @@ class Store:
         return mid
 
     def invalidate(self, mid: str, *, at: Optional[float] = None) -> bool:
+        """Retire a memory that states no facts. One that does is forgotten with its
+        facts (`MemTree.forget`): retired alone, search would drop what recall keeps."""
         at = validate_at(at)
         with immediate(self.con):
+            if self.con.execute("SELECT 1 FROM edges WHERE source_id=?", (mid,)).fetchone():
+                raise MemTreeError(
+                    f"memory {mid} states facts: forget it with MemTree.forget, which ends them too"
+                )
             now = tick(self.con)
             return retire_memory(self.con, mid, now if at is None else at)
 

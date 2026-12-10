@@ -412,7 +412,8 @@ def _ids(mt: MemTree) -> dict:
 
 
 def test_forgetting_a_memory_ends_every_fact_it_states():
-    """Healing ran mid-forget and reopened Fly, which the forgotten memory also states."""
+    """One memory states Fly and the future Mars meant to replace it: forgetting it ends
+    both, now and after Mars was to begin."""
     future = time.time() + 365 * 86400
     with MemTree("both") as mt:
         (mid,) = mt.add("api moves from Fly to Mars", at=1000.0)
@@ -424,7 +425,8 @@ def test_forgetting_a_memory_ends_every_fact_it_states():
 
 
 def test_invalidating_a_pair_at_a_future_start_ends_all_of_it():
-    """Fly ended where Mars began; voiding Mars in the same call healed Fly back."""
+    """Invalidating the whole pair at Mars's start ends Fly there too, and Mars never
+    holds."""
     future = time.time() + 365 * 86400
     with MemTree("pairwide") as mt:
         mt.set_fact("api", "runs_on", "Fly", at=1000.0)
@@ -505,6 +507,26 @@ def test_a_forgotten_fact_still_bounds_history():
             with pytest.raises(MemTreeError):
                 mt.set_fact("api", "runs_on", "Hetzner", at=at)
         mt.set_fact("api", "runs_on", "Hetzner")  # from now on is fine
+
+
+def test_the_refusal_says_how_to_bring_the_old_value_back():
+    """Forgetting the future value leaves the old one ending where it was to begin;
+    only setting it again clears that, and reconcile would not."""
+    with MemTree("hint_back") as mt:
+        mt.set_fact("api", "runs_on", "Fly")
+        mt.set_fact("api", "runs_on", "Mars", at=time.time() + 30 * 86400)
+        with pytest.raises(MemTreeError, match="memory_fact"):
+            mt.set_fact("api", "runs_on", "Fly")
+
+
+def test_a_memory_that_states_facts_is_not_retired_alone():
+    """Store.invalidate retired the memory alone: recall kept its fact, search lost it."""
+    with MemTree("store_inv") as mt:
+        mt.set_fact("api", "runs_on", "Fly")
+        (hit,) = mt.search("api runs on", threshold=0.0).records
+        with pytest.raises(MemTreeError, match="forget"):
+            mt.store.invalidate(hit.id)
+        assert _found(mt, "api runs on") == ["api runs_on Fly"]
 
 
 def test_a_refused_fact_leaves_no_memory():

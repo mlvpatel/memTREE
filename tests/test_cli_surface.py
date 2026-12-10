@@ -44,3 +44,15 @@ def test_timeline_keeps_both(capsys):
     main(["timeline", "--project", "cli_tl", "--subject", "user"])
     out = capsys.readouterr().out
     assert "Paris" in out and "Berlin" in out  # supersede keeps both
+
+
+def test_timeline_shows_when_a_value_ends(capsys):
+    """A value due to end later is current: the label alone hid that it ends."""
+    base = ["--project", "cli_until", "--subject", "api", "--predicate", "runs_on"]
+    main(["fact", *base, "--object", "Fly", "--at", "1000"])
+    main(["fact", *base, "--object", "Mars", "--at", "4000000000"])
+    capsys.readouterr()
+    main(["timeline", "--project", "cli_until", "--subject", "api"])
+    fly, mars = capsys.readouterr().out.splitlines()
+    assert fly.startswith("[current] api runs_on Fly") and "until 2096-10-02" in fly
+    assert mars.startswith("[planned] api runs_on Mars") and "until" not in mars

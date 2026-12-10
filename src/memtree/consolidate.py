@@ -189,7 +189,8 @@ def record_fact(
     as ONE write, and return that memory's id. The edge answers `recall`, the memory
     answers `search`, and the link between them is what retires both at once.
     `replace` ends the pair's other current values; with `unless_true`, not when the
-    fact is already true. Both are decided under the write lock.
+    fact is already true. Both are decided under the write lock. Set explicitly
+    (`replace` without `unless_true`), a fact that holds loses any end planned for it.
 
     A fact that is already true keeps its memory: a second copy would be linked to
     nothing and would outlive the fact."""

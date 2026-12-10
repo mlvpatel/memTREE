@@ -140,7 +140,8 @@ class KnowledgeGraph:
             fix = (
                 "it is dated in the future, so not current yet (the subject's timeline "
                 "shows it, with its memory as source_id): if that is wrong, forget that "
-                "memory (or invalidate the fact) first"
+                "memory (or invalidate the fact), then set the value it was to replace "
+                "again with memory_fact, which clears the end it planned (reconcile keeps it)"
                 if newest > now
                 else "use query(at=...) to read history — never rewrite it"
             )
@@ -187,7 +188,7 @@ class KnowledgeGraph:
             "valid_from": edge["valid_from"],
             "was": edge["invalid_at"],
         }
-        self._audit("edge_reopen", edge["subject"], edge["predicate"], detail, edge["valid_from"])
+        self._audit("edge_reopen", edge["subject"], edge["predicate"], detail, clock(self.con))
         if edge["source_id"]:
             mid, was = edge["source_id"], edge["invalid_at"]
             extend_memory(self.con, mid, was, self._memory_end(mid, was))
@@ -319,8 +320,9 @@ class KnowledgeGraph:
         pair afterward (rule T1: the current fact is never lost or corrupted).
 
         Rejects `at` older than the newest fact (as-of READS explore history;
-        out-of-order WRITES would corrupt the timeline). If `obj` is ALREADY current
-        it only ends the pair's other values.
+        out-of-order WRITES would corrupt the timeline). If `obj` already holds at `at`
+        it ends the pair's other values and clears any end planned for `obj`: saying it
+        holds is newer than that plan.
 
         `source_id` is the memory that STATES this fact: it is retired when the last
         fact it states ends. To merely cite a memory, use `MemTree.set_fact(source=)`.

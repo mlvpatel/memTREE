@@ -113,13 +113,30 @@ def test_purge_erases_the_fact_the_memory_states(where):
 
 
 def test_purge_erases_a_planned_replacement_from_the_history_it_left():
-    """A value planned to replace another leaves its object in that one's audit row,
-    as the value it is replaced `by`."""
+    """A value that has not begun yet still has audit rows of its own."""
     with MemTree("purge_planned") as mt:
         mt.set_fact("deploy", "uses", "a key", at=1000.0)
         mt.set_fact("deploy", "uses", SECRET, at=4_000_000_000.0)
         mid = mt.search(SECRET, threshold=0.0, at=4_000_000_001.0).records[0].id
         assert _in_file(mt, SECRET), "precondition: text is in the file"
+        assert mt.purge(mid) is True
+        assert not _in_file(mt, SECRET) and not _in_file(mt, "hunter2hunter2")
+
+
+def test_purge_erases_a_value_named_as_a_replacement_in_history():
+    """An earlier build of this branch named, in a replaced value's audit row, the
+    value replacing it (`by`). Purging that value clears those rows too."""
+    with MemTree("purge_by") as mt:
+        mt.set_fact("deploy", "uses", "a key", at=1000.0)
+        mt.set_fact("deploy", "uses", SECRET, at=4_000_000_000.0)
+        row = {"object": "a key", "valid_from": 1000.0, "was": None, "by": SECRET, "at": 4e9}
+        mt.store.con.execute(
+            "INSERT INTO history(id,mid,event,old_text,new_text,ts)"
+            " VALUES('x','edge:deploy:uses','edge_succeeded',NULL,?,1)",
+            (json.dumps(row),),
+        )
+        mt.store.con.commit()
+        mid = mt.search(SECRET, threshold=0.0, at=4_000_000_001.0).records[0].id
         assert mt.purge(mid) is True
         assert not _in_file(mt, SECRET) and not _in_file(mt, "hunter2hunter2")
 
