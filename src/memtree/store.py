@@ -248,7 +248,10 @@ class Store:
         ts: Optional[float] = None,
     ) -> str:
         """Store one memory. With `invalid_at` it is history from the start: only an
-        as-of read finds it."""
+        as-of read finds it. A repeat that adds nothing returns the first copy's id: the
+        same text, tier and source, already true from no later and with no end, and not
+        a fact's memory (forgetting the note would end the fact). Copies would crowd
+        every other match out of a search."""
         # Validate BEFORE taking any lock: a bad value never reaches SQL, and a
         # refusal cannot leave a transaction open.
         valid_from = validate_at(valid_from, field="valid_from")
@@ -256,6 +259,16 @@ class Store:
         ts = validate_at(ts, field="ts")
         self.admit(embedding, model, dim)
         with immediate(self.con):
+            if invalid_at is None:
+                start = clock(self.con) if valid_from is None else valid_from
+                same = self.con.execute(
+                    "SELECT id FROM memories m WHERE text=? AND tier=? AND source IS ?"
+                    " AND valid_from <= ? AND invalid_at IS NULL"
+                    " AND NOT EXISTS (SELECT 1 FROM edges WHERE source_id=m.id) LIMIT 1",
+                    (text, tier, source, start),
+                ).fetchone()
+                if same is not None:
+                    return str(same["id"])
             return self.insert(
                 text,
                 tier=tier,
