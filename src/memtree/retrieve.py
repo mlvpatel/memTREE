@@ -96,4 +96,10 @@ def search(
 def _valid_at(r: Record, tier: Optional[str], at: float) -> bool:
     if tier and r.tier != tier:
         return False
-    return r.valid_from <= at and (r.invalid_at is None or r.invalid_at > at)
+    return not _after(r.valid_from, at) and (r.invalid_at is None or _after(r.invalid_at, at))
+
+
+def _after(t: object, at: float) -> bool:
+    """`t > at` as the SQL filter reads it: a store from before validation can hold text
+    where a time goes, and SQLite sorts text after every number."""
+    return not isinstance(t, (int, float)) or t > at

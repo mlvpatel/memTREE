@@ -44,10 +44,11 @@ def consolidate(
     at: Optional[float] = None,
     entities: Optional[list] = None,
     refused: Optional[list[str]] = None,
+    stated: Optional[list[str]] = None,
 ) -> list[str]:
     """Store a note, or with `infer` the facts an LLM reads in it. Each fact refused as
-    out of order adds "<id of the note kept as history>: <reason>" to `refused`, when
-    given."""
+    out of order adds "<id of the note kept as history>: <reason>" to `refused`, and
+    each fact recorded the id of the memory stating it to `stated`, when given."""
 
     def keep(t: str, until: Optional[float] = None) -> str:
         vec = embedder.embed([t])[0]
@@ -107,6 +108,8 @@ def consolidate(
                 unless_true=True,
             )
             mids.append(mid)
+            if stated is not None:
+                stated.append(mid)
             said.add(fact[:2])
         except FactOrderError as e:
             # Already outdated (rules T1/T4): keep it as history until the pair's next

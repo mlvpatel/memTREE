@@ -337,9 +337,13 @@ class Store:
         with immediate(self.con):
             now = tick(self.con)
             when = now if at is None else at
-            row = self.con.execute("SELECT invalid_at FROM memories WHERE id=?", (mid,)).fetchone()
             # Ended as of now, whatever `at` says: a recorded end is history, never moved.
-            if row is None or (row["invalid_at"] is not None and row["invalid_at"] <= now):
+            # In SQL: a store from before validation can hold text there, read as later.
+            row = self.con.execute(
+                "SELECT invalid_at IS NULL OR invalid_at > ? AS open FROM memories WHERE id=?",
+                (now, mid),
+            ).fetchone()
+            if row is None or not row["open"]:
                 return False
             if self.con.execute("SELECT 1 FROM edges WHERE source_id=?", (mid,)).fetchone():
                 raise MemTreeError(

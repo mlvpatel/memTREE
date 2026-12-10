@@ -252,19 +252,21 @@ class KnowledgeGraph:
             self.reopen(subject, predicate, obj, at, source_id)
 
     def forget_memory(self, mid: str, *, at: Optional[float] = None) -> bool:
-        """Retire a memory and close every fact it states, so `recall` stops too. One
-        already due to end later ends now instead, and so do its facts. One that already
-        ended stays as recorded: an end in the past is history, whatever `at` says."""
+        """Retire a memory and close every fact it states, so `recall` stops too. A fact
+        due to end later ends at `at` instead, and the memory ends with the last of its
+        facts to have held, so the two agree. One that already ended stays as recorded,
+        whatever `at` says (an end in the past is history), and its facts end with it."""
         at = validate_at(at)
         with immediate(self.con):
             now = tick(self.con)
-            when = now if at is None else at
-            row = self.con.execute("SELECT invalid_at FROM memories WHERE id=?", (mid,)).fetchone()
-            ended = (
-                row is not None
-                and (row["invalid_at"] is None or row["invalid_at"] > now)
-                and (retire_memory(self.con, mid, when) or cut_memory_short(self.con, mid, when))
-            )
+            # In SQL: a store from before validation can hold text there, read as later.
+            row = self.con.execute(
+                "SELECT invalid_at, invalid_at IS NULL OR invalid_at > ? AS open"
+                " FROM memories WHERE id=?",
+                (now, mid),
+            ).fetchone()
+            ended = row is not None and not row["open"]
+            when = row["invalid_at"] if ended else now if at is None else at
             # Its facts end too, even if the memory was retired alone before: left open,
             # recall would keep what search dropped. Only its own: another memory may
             # state the same triple, from another time.
@@ -276,7 +278,12 @@ class KnowledgeGraph:
             for e in stated:
                 detail = {"object": e["object"], "at": when, "closed": 1}
                 self._audit("edge_invalidate", e["subject"], e["predicate"], detail, when)
-            return bool(ended) or closed > 0
+            retired = False
+            if row is not None and not ended:
+                held = self._memory_end(mid, when)  # None only while a fact is open
+                end = when if held is None else max(when, held)
+                retired = retire_memory(self.con, mid, end) or cut_memory_short(self.con, mid, end)
+            return retired or closed > 0
 
     def outdated_until(self, subject: str, predicate: str, at: float) -> float:
         """How long a note dated `at`, refused as outdated, stays history: until the

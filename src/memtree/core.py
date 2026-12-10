@@ -42,6 +42,7 @@ class MemTree:
         at: Optional[float] = None,
         entities: Optional[list] = None,
         refused: Optional[list[str]] = None,
+        stated: Optional[list[str]] = None,
     ) -> list[str]:
         if tier not in TIERS:
             raise MemTreeError(f"invalid tier {tier!r}; expected one of {TIERS}")
@@ -64,6 +65,7 @@ class MemTree:
             at=at,
             entities=entities,
             refused=refused,
+            stated=stated,
         )
 
     def search(
@@ -109,10 +111,18 @@ class MemTree:
         source: Optional[str] = None,
         at: Optional[float] = None,
         refused: Optional[list[str]] = None,
+        stated: Optional[list[str]] = None,
     ) -> list[str]:
-        """`refused` collects why any fact was refused as out of order."""
+        """`refused` collects why any fact was refused as out of order, and `stated` the
+        id of the memory stating each fact recorded, one per fact."""
         return self.add(
-            observation, tier="semantic", source=source, infer=True, at=at, refused=refused
+            observation,
+            tier="semantic",
+            source=source,
+            infer=True,
+            at=at,
+            refused=refused,
+            stated=stated,
         )
 
     # ---- temporal knowledge graph (deterministic, no LLM required) ----

@@ -891,3 +891,84 @@ def test_concurrent_corrections_leave_one_fact_and_one_memory():
     with MemTree("concurrent") as mt:
         (fact,) = mt.recall_facts(subject="user")
         assert _found(mt, "user lives in", k=50) == [f"user lives_in {fact['object']}"]
+
+
+def test_forget_ends_a_memory_whose_end_is_text():
+    """Stores from before validation can hold text where a time goes: forget raised
+    TypeError on one, and forget is how such a row is got rid of."""
+    with MemTree("forget_text") as mt:
+        a, b = mt.add("a legacy note"), mt.add("another legacy note")
+        mt.store.con.execute("UPDATE memories SET invalid_at='soon'")
+        mt.store.con.commit()
+        assert mt.forget(a[0])
+        assert mt.store.invalidate(b[0])
+        assert all(isinstance(mt.get(m[0]).invalid_at, float) for m in (a, b))
+
+
+@pytest.mark.parametrize("column", ["valid_from", "invalid_at"])
+def test_search_survives_a_time_that_is_not_a_number(capsys, column):
+    """One such fact memory made every search that mentions its subject raise. SQLite
+    sorts text after every number: a text start has not come, nor has a text end."""
+    project = f"search_text_{column}"
+    with MemTree(project) as mt:
+        mt.set_fact("api", "runs_on", "Fly", at=1000.0)
+        mt.add("api deploy notes")
+        mt.store.con.execute(f"UPDATE memories SET {column}='last week' WHERE text LIKE '%Fly'")
+        mt.store.con.commit()
+        texts = [r.text for r in mt.search("api runs on Fly", threshold=0.0).records]
+        assert ("api runs_on Fly" in texts) == (column == "invalid_at")
+        assert "api deploy notes" in texts
+    main(["search", "--project", project, "--toon", "--threshold", "0", "api runs on Fly"])
+    assert "api deploy notes" in capsys.readouterr().out
+
+
+def test_reconcile_counts_only_the_facts_it_restated(monkeypatch):
+    """It counted every fact the memory ever stated, ended ones and ones the
+    observation never mentioned: "reconciled into 3 fact(s)" for one."""
+    reply = json.dumps([{"subject": "api", "predicate": "runs_on", "object": "Fly"}])
+    fake = type("LLM", (), {"generate": lambda self, s, u: type("R", (), {"text": reply})})
+    monkeypatch.setitem(mcp_server._shared(), "llm", fake())
+    with MemTree("count_restated") as mt:
+        (mid,) = mt.add("the api runs on Fly in eu")
+        mt.kg.set_fact("api", "region", "eu", source_id=mid)
+        mt.kg.set_fact("api", "runs_on", "Hetzner", at=1000.0, source_id=mid)
+        mt.kg.set_fact("api", "runs_on", "Fly", at=2000.0, source_id=mid)
+    r = _call("memory_reconcile", {"project": "count_restated", "observation": NOTE})
+    assert r["result"]["content"][0]["text"] == f"reconciled into 1 fact(s): {mid}"
+
+
+def test_forget_dated_back_never_moves_a_recorded_end():
+    """A fact due to end later was cut to `at`, and its memory's past end with it."""
+    with MemTree("forget_recorded") as mt:
+        (m,) = mt.add("the api runs on Fly", at=1000.0)
+        mt.store.invalidate(m, at=1500.0)  # it states nothing yet
+        mt.kg.set_fact("api", "runs_on", "Fly", at=1000.0, source_id=m)
+        mt.kg.set_fact("api", "runs_on", "Mars", at=time.time() + 30 * 86400)
+        assert mt.kg.forget_memory(m, at=1200.0)
+        assert mt.get(m).invalid_at == 1500.0
+        (fly,) = [e for e in mt.timeline("api") if e["object"] == "Fly"]
+        assert fly["invalid_at"] == 1500.0  # its fact ends with it
+
+
+def test_forget_dated_back_keeps_a_memory_as_long_as_its_facts():
+    """The memory ended at `at` while a fact it states held until later."""
+    with MemTree("forget_multi") as mt:
+        (m,) = mt.add("the api runs on Fly in eu", at=1000.0)
+        mt.kg.set_fact("api", "runs_on", "Fly", at=1000.0, source_id=m)
+        mt.kg.set_fact("api", "region", "eu", at=1000.0, source_id=m)
+        mt.kg.set_fact("api", "region", "us", at=3000.0)  # eu held until 3000
+        assert mt.kg.forget_memory(m, at=2000.0)
+        assert mt.get(m).invalid_at == 3000.0
+
+
+def test_forget_dated_ahead_ends_the_facts_of_a_memory_that_already_ended():
+    """A memory retired alone (as stores could be) kept its facts current until `at`,
+    while search had already dropped it."""
+    with MemTree("forget_ahead") as mt:
+        (m,) = mt.add("the api runs on Fly", at=1000.0)
+        mt.kg.set_fact("api", "runs_on", "Fly", at=1000.0, source_id=m)
+        retire_memory(mt.store.con, m, 1500.0)
+        mt.store.con.commit()
+        assert mt.kg.forget_memory(m, at=time.time() + 30 * 86400)
+        assert mt.recall_facts(subject="api") == []
+        assert mt.get(m).invalid_at == 1500.0

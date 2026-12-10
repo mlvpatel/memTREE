@@ -88,3 +88,13 @@ def test_timeline_survives_a_timestamp_that_is_not_a_number(capsys):
         mt.store.con.commit()
     main(["timeline", "--project", "cli_text", "--subject", "api"])
     assert capsys.readouterr().out.splitlines() == ["[?] api runs_on Fly (until 'abc')"]
+
+
+def test_timeline_prints_a_numeric_end_as_a_date_beside_a_text_start(capsys):
+    with MemTree("cli_text_start") as mt:
+        mt.set_fact("api", "runs_on", "Fly", at=1000.0)
+        mt.store.con.execute("UPDATE edges SET valid_from='abc', invalid_at=2000.0")
+        mt.store.con.commit()
+    main(["timeline", "--project", "cli_text_start", "--subject", "api"])
+    out = capsys.readouterr().out.splitlines()
+    assert out == ["[?] api runs_on Fly (until 1970-01-01T00:33:20+00:00)"]
