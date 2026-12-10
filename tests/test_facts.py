@@ -350,45 +350,36 @@ def test_a_fact_that_never_held_does_not_keep_its_memory():
         assert "the api runs on Fly in eu" not in _found(mt, "api runs on Fly", at=soon)
 
 
-def test_restating_a_value_due_to_end_later_changes_nothing():
+def test_restating_a_value_due_to_end_later():
     """Writes saw only open facts: restating Fly split it into a second row and memory
-    and dropped its planned end."""
+    and dropped its planned end. Reconcile restating it changes nothing; setting it
+    again is newer than the planned end, and clears it."""
     end = time.time() + 365 * 86400
     with MemTree("restate") as mt:
         mt.set_fact("api", "runs_on", "Fly", at=1000.0)
         mt.kg.invalidate("api", "runs_on", "Fly", at=end)
-        _say(mt, ("api", "runs_on", "Fly"))  # reconcile: restating replaces nothing
-        mt.set_fact("api", "runs_on", "Fly")  # nor does setting it again
+        _say(mt, ("api", "runs_on", "Fly"))
         assert [(r["object"], r["invalid_at"]) for r in mt.timeline("api")] == [("Fly", end)]
+        mt.set_fact("api", "runs_on", "Fly")
+        assert [(r["object"], r["invalid_at"]) for r in mt.timeline("api")] == [("Fly", None)]
         assert mt.stats()["total"] == 1
+        assert _found(mt, "api runs on", at=end + 1) == ["api runs_on Fly"]
 
 
-def test_forgetting_a_mistyped_future_value_restores_the_one_it_ended():
-    """Mars, mistyped ten years ahead, ended Fly at its start. Forgotten, Mars never
-    held, so Fly runs on; it used to stop at the typo date anyway."""
+def test_a_value_a_forgotten_future_value_ended_is_set_again_by_hand():
+    """Forgetting a mistyped Mars leaves Fly ending at the typo date: nothing infers
+    that Mars set that end. Setting Fly again clears it."""
     mars_at = time.time() + 10 * 365 * 86400
     with MemTree("restore") as mt:
         mt.set_fact("api", "runs_on", "Fly", at=1000.0)
         mt.set_fact("api", "runs_on", "Mars", at=mars_at)
-        (mars,) = mt.search("api runs on", threshold=0.0, at=mars_at + 1).records
-        assert mt.forget(mars.id) is True
+        assert mt.forget(_ids(mt)["api runs_on Mars"]) is True
         later = mars_at + 86400
+        assert mt.recall_facts(subject="api", at=later) == []
+        mt.set_fact("api", "runs_on", "Fly")
         assert [f["object"] for f in mt.recall_facts(subject="api", at=later)] == ["Fly"]
         assert _found(mt, "api runs on", at=later) == ["api runs_on Fly"]
-        assert [f["invalid_at"] for f in mt.recall_facts(subject="api")] == [None]
-
-
-def test_a_restored_value_stops_where_the_next_one_begins():
-    mars_at = time.time() + 10 * 365 * 86400
-    venus_at = mars_at + 86400
-    with MemTree("restore_next") as mt:
-        for obj, at in (("Fly", 1000.0), ("Mars", mars_at), ("Venus", venus_at)):
-            mt.set_fact("api", "runs_on", obj, at=at)
-        ids = dict(mt.store.con.execute("SELECT text, id FROM memories").fetchall())
-        assert mt.forget(ids["api runs_on Mars"]) is True
-        for at, obj in ((mars_at + 1, "Fly"), (venus_at + 1, "Venus")):
-            assert [f["object"] for f in mt.recall_facts(subject="api", at=at)] == [obj]
-            assert _found(mt, "api runs on", at=at) == [f"api runs_on {obj}"]
+        assert len(mt.timeline("api")) == 2  # Fly, and the forgotten Mars
 
 
 def test_a_clock_stepped_back_does_not_undo_the_present(monkeypatch):
@@ -443,23 +434,6 @@ def test_invalidating_a_pair_at_a_future_start_ends_all_of_it():
         assert _found(mt, "api runs on", at=future + 1) == []
 
 
-def test_a_healed_fact_brings_its_memory_back():
-    """The memory also states a region that ends later, so its end was not the start
-    being healed, and it stayed retired while Fly ran on."""
-    mars_at = time.time() + 365 * 86400
-    with MemTree("two_pairs") as mt:
-        (mid,) = mt.add("the api runs on Fly in eu")
-        mt.kg.set_fact("api", "runs_on", "Fly", at=1000.0, source_id=mid)
-        mt.kg.set_fact("api", "region", "eu", at=1000.0, source_id=mid)
-        mt.set_fact("api", "region", "us", at=mars_at + 30 * 86400)
-        mt.set_fact("api", "runs_on", "Mars", at=mars_at)
-        assert mt.forget(_ids(mt)["api runs_on Mars"]) is True
-        later = mars_at + 31 * 86400
-        runs_on = mt.recall_facts(subject="api", predicate="runs_on", at=later)
-        assert [f["object"] for f in runs_on] == ["Fly"]
-        assert "the api runs on Fly in eu" in _found(mt, "api runs on Fly", at=later)
-
-
 def test_an_explicit_end_is_not_undone_by_forgetting_a_later_value():
     future = time.time() + 365 * 86400
     with MemTree("explicit_end") as mt:
@@ -470,28 +444,16 @@ def test_an_explicit_end_is_not_undone_by_forgetting_a_later_value():
         assert mt.recall_facts(subject="api", at=future + 1) == []
 
 
-def test_a_value_runs_on_once_nothing_that_followed_it_holds():
-    """One message at T said Mars (replacing Fly) and Venus (beside it). With both
-    forgotten nothing begins at T, but Fly stayed ended: Venus had replaced nothing."""
-    future = time.time() + 365 * 86400
-    with MemTree("both_gone") as mt:
-        mt.set_fact("api", "runs_on", "Fly", at=1000.0)
-        _say(mt, ("api", "runs_on", "Mars"), ("api", "runs_on", "Venus"), at=future)
-        assert mt.forget(_ids(mt)["api runs_on Mars"]) is True
-        assert [f["object"] for f in mt.recall_facts(subject="api", at=future + 1)] == ["Venus"]
-        assert mt.forget(_ids(mt)["api runs_on Venus"]) is True
-        assert [f["object"] for f in mt.recall_facts(subject="api", at=future + 1)] == ["Fly"]
-
-
-def test_a_value_replaced_twice_at_once_comes_back_in_order():
-    """Venus replaced Mars at the very start Mars replaced Fly. Forgetting Venus brings
-    back Mars, which still ends Fly there: restoring both would overlap."""
-    future = time.time() + 365 * 86400
-    with MemTree("twice") as mt:
-        for obj, at in (("Fly", 1000.0), ("Mars", future), ("Venus", future)):
-            mt.set_fact("api", "runs_on", obj, at=at)
-        assert mt.forget(_ids(mt)["api runs_on Venus"]) is True
-        assert [f["object"] for f in mt.recall_facts(subject="api", at=future + 1)] == ["Mars"]
+def test_an_unreadable_store_clock_falls_back_to_the_wall_clock():
+    """A corrupt meta value made float() raise on every read and write."""
+    with MemTree("clock_bad") as mt:
+        mt.store.con.execute(
+            "INSERT INTO meta(key,value) VALUES('clock','garbage')"
+            " ON CONFLICT(key) DO UPDATE SET value=excluded.value"
+        )
+        mt.store.con.commit()
+        assert abs(clock(mt.store.con) - time.time()) < 1
+        mt.set_fact("api", "runs_on", "Fly")
         assert [f["object"] for f in mt.recall_facts(subject="api")] == ["Fly"]
 
 

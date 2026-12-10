@@ -203,6 +203,9 @@ def record_fact(
         if replace and not (unless_true and kg.current(*fact, when)):
             kg.close_others(*fact, when)
         edge = kg.current(*fact, when)  # holding at `when`, maybe due to end later
+        if edge is not None and replace and not unless_true:
+            kg.clear_end(edge)  # set explicitly: newer than any end planned for it
+            edge = kg.current(*fact, when)
         stated_by = store.get(edge["source_id"]) if edge and edge["source_id"] else None
         if stated_by is not None and (stated_by.invalid_at is None or stated_by.invalid_at > when):
             return stated_by.id

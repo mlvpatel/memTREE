@@ -12,6 +12,7 @@ import sqlite3
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from typing import Optional
 
 from .errors import SchemaVersionError
 
@@ -121,14 +122,23 @@ def _apply_version(con: sqlite3.Connection) -> None:
         con.execute("UPDATE meta SET value=? WHERE key='schema_version'", (str(target),))
 
 
+def _recorded(con: sqlite3.Connection) -> Optional[float]:
+    """The now the store last recorded; None if there is none, or it is unreadable."""
+    row = con.execute("SELECT value FROM meta WHERE key='clock'").fetchone()
+    try:
+        last = float(row[0]) if row else None
+    except ValueError:
+        return None
+    return last if last is not None and math.isfinite(last) else None
+
+
 def clock(con: sqlite3.Connection) -> float:
     """Now, for this store: the wall clock, but not earlier than a now it recorded up
     to CLOCK_STEP_BACK ago. Current reads are as of now, so a clock stepped back would
     otherwise make the present look like the future."""
     wall = time.time()
-    row = con.execute("SELECT value FROM meta WHERE key='clock'").fetchone()
-    last = float(row[0]) if row else wall
-    return last if wall < last <= wall + CLOCK_STEP_BACK else wall
+    last = _recorded(con)
+    return last if last is not None and wall < last <= wall + CLOCK_STEP_BACK else wall
 
 
 def tick(con: sqlite3.Connection) -> float:
@@ -136,8 +146,7 @@ def tick(con: sqlite3.Connection) -> float:
     trails a recorded now, each write still gets a later instant, so writes stay in
     order and none collapses to nothing. Call inside the write transaction."""
     wall = time.time()
-    row = con.execute("SELECT value FROM meta WHERE key='clock'").fetchone()
-    last = float(row[0]) if row else None
+    last = _recorded(con)
     if last is not None and wall <= last <= wall + CLOCK_STEP_BACK:
         now = math.nextafter(last, math.inf)
     else:
