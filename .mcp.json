@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "memtree": {
+      "command": "uv",
+      "args": ["run", "--frozen", "memtree", "mcp"],
+      "env": { "MEMTREE_PROJECT": "memtree" }
+    }
+  }
+}

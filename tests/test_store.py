@@ -1,6 +1,8 @@
 import sqlite3
+import stat
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
@@ -56,6 +58,52 @@ def test_vector_and_fts_candidates():
     fc = s.fts_candidates("cat", 5)
     recs = s.records_by_ids([mid for mid, _ in fc])
     assert any("cat" in r.text for r in recs.values())
+
+
+def test_failed_add_rolls_back_and_leaves_no_lock():
+    """add writes three rows (memory, FTS entry, audit). If one fails the others
+    must not survive, and the write lock must be released — a half-open
+    transaction blocks every other connection until the process exits."""
+    s = Store("add_rollback")
+    s.add("first")
+    s.con.execute("DROP TABLE memories_fts")  # make the second insert fail
+    with pytest.raises(sqlite3.OperationalError):
+        s.add("second")
+    assert s.con.in_transaction is False
+    assert s.count() == 1  # the memories row was rolled back
+
+    other = Store("add_rollback")  # reopening restores the schema; lock is free
+    try:
+        other.add("third")
+        assert other.count() == 2
+    finally:
+        other.close()
+        s.close()
+
+
+def test_context_manager_closes_the_connection():
+    with Store("ctx") as s:
+        s.add("inside the with block")
+        assert s.count() == 1
+    with pytest.raises(sqlite3.ProgrammingError):
+        s.count()  # connection closed on exit
+
+
+def test_db_and_home_are_private_to_the_owner():
+    """Memories are private: the store was created 0644 in a 0755 home, so any
+    other user on the machine could read them (rule P5 is about secrets, but
+    the whole file is personal content)."""
+    s = Store("perms")
+    s.add("a private memory")
+    home = s.path.parent
+    wal = Path(f"{s.path}-wal")
+    try:
+        assert stat.S_IMODE(s.path.stat().st_mode) == 0o600
+        assert stat.S_IMODE(home.stat().st_mode) == 0o700
+        if wal.exists():  # sidecar carries committed rows as well
+            assert not stat.S_IMODE(wal.stat().st_mode) & 0o077
+    finally:
+        s.close()
 
 
 def test_opens_fresh_db_while_another_connection_is_writing():

@@ -8,11 +8,13 @@ import argparse
 import json
 import subprocess
 import sys
+from datetime import datetime, timezone
 from typing import Optional
 
 from .core import MemTree
 from .errors import MemTreeError
-from .redact import scrub
+from .schema import clock
+from .redact import scrub_fact
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -44,6 +46,10 @@ def _build_parser() -> argparse.ArgumentParser:
     with_project(fo)
     fo.add_argument("id", nargs="?", help="memory id to invalidate")
     fo.add_argument("--predicate", help="invalidate all KG facts with this predicate")
+    pu = sub.add_parser("purge", help="hard-remove a memory's text everywhere (audited)")
+    with_project(pu)
+    pu.add_argument("id", help="memory id to purge")
+    pu.add_argument("--yes", action="store_true", help="required: purge cannot be undone")
     rc = sub.add_parser("reconcile")
     with_project(rc)
     rc.add_argument("observation")
@@ -71,6 +77,17 @@ def _build_parser() -> argparse.ArgumentParser:
     with_project(tl)
     tl.add_argument("--subject", required=True)
     return p
+
+
+def _iso(t: object) -> str:
+    """UTC ISO time, or the raw value for one datetime cannot hold: stores from before
+    timestamps were validated can have a millisecond epoch in them, or text."""
+    if not isinstance(t, (int, float)):
+        return repr(t)
+    try:
+        return datetime.fromtimestamp(t, tz=timezone.utc).isoformat(timespec="seconds")
+    except (ValueError, OverflowError, OSError):
+        return f"{t:.0f}"
 
 
 def main(argv: Optional[list[str]] = None) -> int:
@@ -135,12 +152,20 @@ def main(argv: Optional[list[str]] = None) -> int:
             else:
                 raise MemTreeError("forget requires an id or --predicate")
             print("invalidated" if ok else "(not found or already invalid)")
+        elif args.cmd == "purge":
+            if not args.yes:
+                raise MemTreeError(
+                    f"purge removes {args.id} for good (no supersede, no undo), with every "
+                    "identical copy of its text and the facts it states; re-run with --yes"
+                )
+            print("purged" if mt.purge(args.id) else "(not found)")
         elif args.cmd == "reconcile":
             ids = mt.reconcile(args.observation)
-            print("\n".join(ids) if ids else "(no facts / no llm)")
+            print("\n".join(ids) if ids else "(nothing stored: the LLM found no lasting facts)")
         elif args.cmd == "fact":
             mt.set_fact(args.subject, args.predicate, args.obj, at=args.at, source=args.source)
-            print(f"{scrub(args.subject)} {scrub(args.predicate)} -> {scrub(args.obj)}")
+            s, p, o = scrub_fact(args.subject, args.predicate, args.obj)
+            print(f"{s} {p} -> {o}")
         elif args.cmd == "recall":
             facts = mt.recall_facts(subject=args.subject, predicate=args.predicate, at=args.at)
             print(
@@ -149,9 +174,20 @@ def main(argv: Optional[list[str]] = None) -> int:
             )
         elif args.cmd == "timeline":
             rows = mt.timeline(args.subject)
+            now = clock(mt.store.con)
             for f in rows:
-                state = "valid" if f["invalid_at"] is None else "ended"
-                print(f"[{state}] {f['subject']} {f['predicate']} {f['object']}")
+                end, start = f["invalid_at"], f["valid_from"]
+                try:
+                    if end is not None and end <= max(now, start):
+                        state = "ended"
+                    else:
+                        state = "planned" if start > now else "current"
+                    until = ""
+                    if end is not None and end > start:  # one that never held has no end
+                        until = f" (until {_iso(end)})"
+                except TypeError:  # text where a time goes: stores from before validation
+                    state, until = "?", "" if end is None else f" (until {_iso(end)})"
+                print(f"[{state}] {f['subject']} {f['predicate']} {f['object']}{until}")
             if not rows:
                 print("(none)")
         elif args.cmd == "reembed":

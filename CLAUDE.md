@@ -15,7 +15,7 @@ and any LLM can use it.
 - **Python 3.12 + `uv`** (std-lib-first; **zero runtime deps** in the core — heavy backends are opt-in extras)
 - **Store:** SQLite + **FTS5** — one `<project>.db` per project. v0.1 uses **pure-Python exact cosine** over float32 BLOBs. The optional `vec` extra (sqlite-vec ANN) is **not wired in v0.1**.
 - **Embeddings:** profile-driven. **accuracy-max** (default) = `bge-m3` via FlagEmbedding; **lean** = `bge-small` via fastembed or `nomic` via Ollama. Any missing backend **falls back to the offline stub with a warning** (set `MEMTREE_STRICT_EMBED=1` to hard-fail instead — the air-gap default).
-- **Reranker:** `bge-reranker-v2-m3` cross-encoder (accuracy-max ON, lean OFF); offline stub fallback.
+- **Reranker:** `bge-reranker-v2-m3` cross-encoder (accuracy-max ON, lean OFF). Missing ⇒ fused order with a warning (`stats` shows `reranker: null`); the stub runs only with `MEMTREE_RERANK=stub`.
 - **LLM (optional):** SDK-free gateway → any provider (Claude/Gemini/GLM/Qwen/DeepSeek/Kimi/Ollama); `MEMTREE_LLM` unset ⇒ retrieval-only. Non-local endpoints require `MEMTREE_ALLOW_HOSTS`.
 - **Prompt format:** **TOON** for ≥2 uniform retrieved rows (else minified JSON).
 - **Retrieval:** over-fetch (vector + FTS5 BM25) → convex fuse (semantic + lexical + **KG boost as a fuse channel**) → grounding-threshold **refusal** → optional cross-encoder rerank → verbatim + citations → TOON. **Never calls an LLM.**
@@ -23,7 +23,7 @@ and any LLM can use it.
 ## Hard rules (non-negotiable) — full enforced list: [rules/RULES.md](rules/RULES.md) (25 invariants)
 1. **Local-first.** No cloud egress by default. **No telemetry, ever.** External endpoints only when explicitly configured; warn before sending memory off-machine.
 2. **Per-project isolation is physical** — one DB file / one Docker volume per project. Never a shared collection with tags.
-3. **Supersede, don't overwrite.** Facts carry `valid_from`/`invalid_at`; a contradiction invalidates the old and adds the new — keep both.
+3. **Supersede, don't overwrite.** Facts carry `valid_from`/`invalid_at`; a contradiction invalidates the old and adds the new — keep both. Hard removal exists only as `memtree purge --yes` (audited, CLI-only, never an MCP tool) for content that must not survive.
 4. **Retrieval must work with zero LLM.** The LLM is optional (reconciliation/rerank only).
 5. **Never write secrets to memory** — redact credentials before persist (see hooks/block-sensitive-writes.sh). Names/emails are **not** redacted (legitimate memory). `MEMTREE_PROJECTS` allowlists which DBs stdio MCP may open.
 6. **Embedding dim is lock-in** — store `model` + `dim` in metadata; detect on change.
@@ -49,8 +49,8 @@ Precedence on conflict: rules/RULES.md → this file → ponytail plugin → glo
 5. **Decisions** go in memory/decisions.md; no separate PRD/architecture/task-list files per feature.
 
 ## Project map
-`rules/` on-demand rule modules · `commands/` slash commands · `skills/` auto-triggered how-tos ·
-`agents/` isolated-context subagents · `hooks/` deterministic enforcement · `memory/` cross-session context ·
+`rules/` on-demand rule modules · `.claude/commands/` slash commands · `.claude/skills/` auto-triggered how-tos ·
+`.claude/agents/` isolated-context subagents · `hooks/` deterministic enforcement · `.mcp.json` memtree MCP for this repo · `memory/` cross-session context ·
 `workflows/` multi-step blueprints. Full design: `runs/best-memory-plan.md` (in the Skill Forge repo).
 
 ## Safety boundaries

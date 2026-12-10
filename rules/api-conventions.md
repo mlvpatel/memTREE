@@ -13,4 +13,4 @@
 
 ## MCP tools (server surface, stdio JSON-RPC only — no HTTP MCP)
 `memory_add`, `memory_search`, `memory_get`, `memory_forget`, `memory_reconcile`, `memory_fact`, `memory_recall`, `memory_timeline`, `memory_stats`, `memory_checkpoint`, `memory_reembed`.
-Every tool takes an explicit `project`. If `MEMTREE_PROJECTS` is set, unknown projects are rejected. Return retrieved rows serialized as **TOON** when uniform.
+The host binds the project (`MEMTREE_PROJECT`, else the launch folder's name plus a hash of its full path); a tool call that names a different `project` is refused. If `MEMTREE_PROJECTS` is set, a project outside it is rejected. Return retrieved rows serialized as **TOON** when uniform.

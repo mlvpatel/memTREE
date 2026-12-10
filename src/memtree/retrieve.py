@@ -17,7 +17,9 @@ from .errors import MemTreeError
 from .fusion import fuse
 from .lexical import get_bm25_params, normalize_bm25
 from .redact import redact
+from .schema import clock
 from .store import Record, Store
+from .validate import validate_at
 
 # reranker: (query, records) -> reordered records
 Reranker = Callable[[str, list[Record]], list[Record]]
@@ -47,6 +49,8 @@ def search(
 ) -> RetrievalResult:
     if k <= 0:
         raise MemTreeError(f"k must be a positive integer, got {k}")
+    at = validate_at(at)  # a NaN/inf as-of filter would silently match nothing
+    at = clock(store.con) if at is None else at  # current = true now, read once
     if threshold is None:
         threshold = get_profile().grounding_threshold
 
@@ -55,6 +59,9 @@ def search(
     qvec = embedder.embed([query])[0]
 
     semantic = {i: max(0.0, s) for i, s in store.vector_candidates(qvec, of, tier=tier, at=at)}
+    # After embedding (Ollama only knows its dim then) and after reading the vectors
+    # (so a re-embed by another process cannot slip in between check and read).
+    store.check_identity(embedder.model, embedder.dim)
     mid, steep = get_bm25_params(query)
     bm25 = {
         i: normalize_bm25(s, mid, steep)
@@ -86,9 +93,13 @@ def search(
     return RetrievalResult(ordered[:k], refused=False)
 
 
-def _valid_at(r: Record, tier: Optional[str], at: Optional[float]) -> bool:
+def _valid_at(r: Record, tier: Optional[str], at: float) -> bool:
     if tier and r.tier != tier:
         return False
-    if at is None:
-        return r.invalid_at is None
-    return r.valid_from <= at and (r.invalid_at is None or r.invalid_at > at)
+    return not _after(r.valid_from, at) and (r.invalid_at is None or _after(r.invalid_at, at))
+
+
+def _after(t: object, at: float) -> bool:
+    """`t > at` as the SQL filter reads it: a store from before validation can hold text
+    where a time goes, and SQLite sorts text after every number."""
+    return not isinstance(t, (int, float)) or t > at

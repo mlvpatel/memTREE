@@ -9,13 +9,17 @@ Extraction prompt adapted from mem0/configs/prompts.py:ADDITIVE_EXTRACTION_PROMP
 from __future__ import annotations
 
 import json
+import re
 import sys
 from typing import Callable, Optional
 
 from .embed import Embedder
-from .errors import MemTreeError
+from .errors import FactOrderError
 from .kg import KnowledgeGraph
+from .redact import scrub_fact
+from .schema import clock, immediate, tick
 from .store import Store
+from .validate import validate_at
 
 # llm(system, user) -> str (expected JSON)
 LLM = Callable[[str, str], str]
@@ -39,62 +43,191 @@ def consolidate(
     source: Optional[str] = None,
     at: Optional[float] = None,
     entities: Optional[list] = None,
+    refused: Optional[list[str]] = None,
+    stated: Optional[list[str]] = None,
 ) -> list[str]:
-    if not infer or llm is None:
-        v = embedder.embed([text])[0]
-        return [
-            store.add(
-                text,
-                tier=tier,
-                embedding=v,
-                model=embedder.model,
-                dim=embedder.dim,
-                source=source,
-                valid_from=at,
-                ts=at,
-                entities=entities,
-            )
-        ]
+    """Store a note, or with `infer` the facts an LLM reads in it. Each fact refused as
+    out of order adds "<id of the note kept as history>: <reason>" to `refused`, and
+    each fact recorded the id of the memory stating it to `stated`, when given."""
 
-    raw = llm(EXTRACT_SYSTEM, text)
-    try:
-        facts = json.loads(raw)
-    except (ValueError, TypeError):
-        return []
-    if not isinstance(facts, list):
-        return []
-
-    mids: list[str] = []
-    for f in facts:
-        if not isinstance(f, dict):
-            continue
-        ftext = (
-            f.get("text")
-            or " ".join(str(f.get(k, "")) for k in ("subject", "predicate", "object")).strip()
-        )
-        if not ftext:
-            continue
-        v = embedder.embed([ftext])[0]
-        mid = store.add(
-            ftext,
+    def keep(t: str, until: Optional[float] = None) -> str:
+        vec = embedder.embed([t])[0]
+        return store.add(
+            t,
             tier=tier,
-            embedding=v,
+            embedding=vec,
             model=embedder.model,
             dim=embedder.dim,
             source=source,
             valid_from=at,
+            invalid_at=until,
             ts=at,
             entities=entities,
         )
-        if f.get("subject") and f.get("predicate") and f.get("object"):
-            # The raw memory row above is ALREADY committed (verbatim storage must
-            # never be lost). If this one fact's structured KG assertion is
-            # rejected (e.g. an out-of-order `at` — rules T1/T4), skip only that
-            # assertion and keep processing the rest of the batch: one bad LLM-
-            # extracted fact must not silently drop every fact after it.
-            try:
-                kg.set_fact(f["subject"], f["predicate"], f["object"], at=at, source_id=mid)
-            except MemTreeError as e:
-                print(f"memTREE: skipped KG fact for memory {mid}: {e}", file=sys.stderr)
-        mids.append(mid)
-    return mids
+
+    if not infer or llm is None:
+        return [keep(text)]
+
+    facts = _facts_in(llm(EXTRACT_SYSTEM, text))
+    if facts is None:
+        print("memTREE: unusable LLM reply; kept the note as written", file=sys.stderr)
+        return [keep(text)]
+    if not facts:
+        return []  # the LLM read the note and found nothing lasting in it
+
+    mids: list[str] = []
+    said: set[tuple[str, str]] = set()  # (subject, predicate) pairs this message has set
+    for f in facts:
+        fact = _triple(f)
+        ftext = _word(f.get("text")) or " ".join(fact).strip()
+        if not ftext:
+            continue
+        if not all(fact):
+            mids.append(keep(ftext))
+            continue
+        safe = scrub_fact(*fact)
+        if safe != fact:  # the LLM's own wording would still carry the secret (rule P5)
+            fact, ftext = safe, " ".join(safe)
+        # A message replaces what was known before it, but not what it says itself
+        # ("speaks French and Italian"), and restating a known value replaces nothing:
+        # record_fact checks that under the write lock, where a value another process
+        # set meanwhile is seen.
+        replace = fact[:2] not in said
+        try:
+            mid = record_fact(
+                store,
+                embedder,
+                kg,
+                fact,
+                text=ftext,
+                tier=tier,
+                source=source,
+                at=at,
+                entities=entities,
+                replace=replace,
+                unless_true=True,
+            )
+            mids.append(mid)
+            if stated is not None:
+                stated.append(mid)
+            said.add(fact[:2])
+        except FactOrderError as e:
+            # Already outdated (rules T1/T4): keep it as history until the pair's next
+            # value began, or for no time at all if a value held then, so as-of reads
+            # never show it beside a value (not up to the refusal's bound, which can be
+            # an end, or now). Stored as current it would contradict that value, and
+            # nothing would ever retire it.
+            now = clock(store.con)  # and never past now: no fact would ever retire it
+            start = now if at is None else at
+            until = min(kg.outdated_until(fact[0], fact[1], start), now)
+            mids.append(keep(ftext, until=until))
+            if refused is not None:
+                refused.append(f"{mids[-1]}: {e}")  # which note, and why
+            print(f"memTREE: skipped KG fact for memory {mids[-1]}: {e}", file=sys.stderr)
+    return list(dict.fromkeys(mids))  # a repeated fact is the same memory
+
+
+# A whole reply that says "no facts": `[]` or `{"facts": []}`, perhaps in a code fence.
+_NO_FACTS = re.compile(r'\s*(?:```\w*\s*)?(?:\[\s*\]|\{\s*"\w+"\s*:\s*\[\s*\]\s*\})\s*(?:```)?\s*')
+_JSON_START = re.compile(r'[\[{](?=\s*[\[{"\]}])')  # not a "[1]" or "[sic]" in prose
+
+
+def _facts_in(reply: object) -> Optional[list[dict]]:
+    """The facts in an LLM reply, however it wraps them (code fence, chat around it, an
+    object, reasoning before it); [] if it says there are none; None if it is anything
+    but ONE clear answer. Two lists, or one that was cut off, count as unclear on
+    purpose: using part of a reply would lose the rest of the note unnoticed."""
+    if not isinstance(reply, str):
+        return None
+    body = reply.rsplit("</think>", 1)[-1]
+    if "<think>" in body:
+        return None  # cut off while still reasoning
+    if _NO_FACTS.fullmatch(body):
+        return []
+    answers, pos = [], 0
+    while start := _JSON_START.search(body, pos):
+        try:
+            value, pos = json.JSONDecoder().raw_decode(body, start.start())
+        except (ValueError, RecursionError):
+            return None
+        if value != []:  # an empty list beside an answer is only a mention
+            answers.append(value)
+    return _as_facts(answers[0]) if len(answers) == 1 else None
+
+
+def _as_facts(answer: object) -> Optional[list[dict]]:
+    if isinstance(answer, dict) and len(answer) == 1:
+        answer = next(iter(answer.values()))  # {"facts": [...]}
+    items = answer if isinstance(answer, list) else [answer]
+    facts = [f for f in items if isinstance(f, dict)]
+    complete = [f for f in facts if all(_triple(f))]
+    return facts if complete and len(facts) == len(items) else None
+
+
+def _triple(f: dict) -> tuple[str, str, str]:
+    return _word(f.get("subject")), _word(f.get("predicate")), _word(f.get("object"))
+
+
+def _word(value: object) -> str:
+    """LLM output is data of any shape: text and numbers are usable, the rest is not."""
+    if isinstance(value, (str, int, float)) and not isinstance(value, bool):
+        return str(value).strip()
+    return ""
+
+
+def record_fact(
+    store: Store,
+    embedder: Embedder,
+    kg: KnowledgeGraph,
+    fact: tuple[str, str, str],
+    *,
+    text: str,
+    tier: str = "semantic",
+    source: Optional[str] = None,
+    at: Optional[float] = None,
+    entities: Optional[list] = None,
+    replace: bool = True,
+    unless_true: bool = False,
+) -> str:
+    """Assert (subject, predicate, object) together with the memory that states it,
+    as ONE write, and return that memory's id. The edge answers `recall`, the memory
+    answers `search`, and the link between them is what retires both at once.
+    `replace` ends the pair's other current values; with `unless_true`, not when the
+    fact is already true. Both are decided under the write lock. Set explicitly
+    (`replace` without `unless_true`), a fact that holds loses any end planned for it.
+
+    A fact that is already true keeps its memory: a second copy would be linked to
+    nothing and would outlive the fact."""
+    at = validate_at(at)
+    vec = embedder.embed([text])[0]  # slow, so before the lock
+    store.admit(vec, embedder.model, embedder.dim)
+    with immediate(store.con):
+        now = tick(store.con)  # under the lock: see KnowledgeGraph.set_fact
+        when = now if at is None else at
+        kg.check_order(fact[0], fact[1], when, now)
+        if replace and not (unless_true and kg.current(*fact, when)):
+            kg.close_others(*fact, when)
+        edge = kg.current(*fact, when)  # holding at `when`, maybe due to end later
+        if edge is not None and replace and not unless_true:
+            kg.clear_end(edge)  # set explicitly: newer than any end planned for it
+            edge = kg.current(*fact, when)
+        stated_by = store.get(edge["source_id"]) if edge and edge["source_id"] else None
+        if stated_by is not None and (stated_by.invalid_at is None or stated_by.invalid_at > when):
+            return stated_by.id
+        mid = store.insert(
+            text,
+            tier=tier,
+            embedding=vec,
+            model=embedder.model,
+            dim=embedder.dim,
+            entities=entities,
+            source=source,
+            valid_from=when if edge is None else edge["valid_from"],
+            invalid_at=None if edge is None else edge["invalid_at"],
+            ts=when,
+        )
+        if edge is not None:  # true, but no memory says so (saved before facts had one)
+            kg.link(edge, mid)
+        else:
+            kg.assert_edge(*fact, when, mid)
+        return mid

@@ -4,6 +4,7 @@ rate limits): MCP non-dict-JSON crash, unvalidated numeric MCP args, the
 retrieve->embed->llm import leak, the WAL/backup gap, and the consolidate
 partial-batch exception boundary."""
 
+import os
 import subprocess
 import sys
 
@@ -14,6 +15,10 @@ from memtree.netutil import endpoint_is_local
 
 
 def _call(n, a, i=1):
+    a = dict(a)
+    project = a.pop("project", None)
+    if project:  # the host binds the project, never the model (see test_mcp.py)
+        os.environ["MEMTREE_PROJECT"] = project
     return handle(
         {"jsonrpc": "2.0", "id": i, "method": "tools/call", "params": {"name": n, "arguments": a}}
     )

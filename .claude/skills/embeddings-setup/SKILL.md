@@ -1,6 +1,7 @@
 ---
 name: embeddings-setup
-description: local embeddings via Ollama or fastembed
+description: Use when touching embed.py or factory.py, adding or switching an embedding backend (bge-m3, bge-small, Ollama nomic, stub), or dealing with model+dim lock-in, reembed, MEMTREE_STRICT_EMBED or the stub fallback.
+user-invocable: false
 ---
 # embeddings-setup
 

@@ -1,0 +1,64 @@
+"""Secret formats that must never be persisted (rule P5).
+
+Every value here is invented. The formats come from probing the redactor: 7 of
+these 8 families used to pass through untouched, and once a secret is stored
+there is no way to remove it, so the redactor is the only line of defence.
+
+PII is deliberately NOT redacted — names, emails and places are legitimate
+memory content — so the false-positive cases below matter as much as the hits.
+"""
+
+import pytest
+
+from memtree.redact import redact
+
+LEAKED = [
+    ("aws_env_key", "AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEX", "wJalrXUtnFEMI"),
+    ("db_password_env", "DB_PASSWORD=hunter2hunter2", "hunter2hunter2"),
+    ("prefixed_token_env", "MY_APP_TOKEN=abcd1234efgh5678", "abcd1234efgh5678"),
+    ("client_secret_json", '{"client_secret": "abcd1234efgh5678"}', "abcd1234efgh5678"),
+    (
+        "jwt",
+        "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9P",
+        "dozjgNryP4J3jVmNHl0w5N_XgL0n3I9P",
+    ),
+    ("hf_token", "hf_AbCdEfGhIjKlMnOpQrStUvWxYz012345", "AbCdEfGhIjKlMnOpQrStUvWxYz012345"),
+    ("prose_password", "my password is hunter2hunter2", "hunter2hunter2"),
+    ("basic_auth", "Authorization: Basic dXNlcjpwYXNzd29yZDEyMzQ=", "dXNlcjpwYXNzd29yZDEyMzQ="),
+    ("openai_key", "sk-proj-abcdefghijklmnopqrstuvwxyz0123", "abcdefghijklmnopqrstuvwxyz0123"),
+    ("bearer", "Bearer aaaabbbbccccddddeeeeffffgggghhhh", "aaaabbbbccccddddeeeeffffgggghhhh"),
+    ("url_credentials", "postgres://user:s3cr3tpass@localhost/db", "s3cr3tpass"),
+    ("aws_access_id", "AKIAIOSFODNN7EXAMPLE leaked", "AKIAIOSFODNN7EXAMPLE"),
+]
+
+KEPT = [
+    ("ordinary_names", "Dana in Berlin emailed me about the roadmap"),
+    ("email", "reach me at malav@example.com about the release"),
+    ("commit_sha", "the fix landed in commit 9a812c4f8e1b2d3a4c5e6f70819a2b3c4d5e6f70"),
+    ("uuid", "memory id 3f9a2c1e-7b4d-4c8a-9e2f-1a2b3c4d5e6f was superseded"),
+    ("prose_about_passwords", "we should rotate the password policy next quarter"),
+    ("code_reference", 'the handler reads request.headers["authorization"] first'),
+]
+
+
+@pytest.mark.parametrize("label,text,secret", LEAKED, ids=[c[0] for c in LEAKED])
+def test_secret_is_redacted(label, text, secret):
+    clean, found = redact(text)
+    assert secret not in clean, f"{label}: secret survived as {clean!r}"
+    assert found, f"{label}: redaction reported nothing"
+    assert "[REDACTED]" in clean
+
+
+@pytest.mark.parametrize("label,text", KEPT, ids=[c[0] for c in KEPT])
+def test_legitimate_content_is_untouched(label, text):
+    clean, found = redact(text)
+    assert clean == text, f"{label}: text was altered to {clean!r}"
+    assert found == []
+
+
+def test_key_name_survives_so_the_memory_still_makes_sense():
+    """Mask the value, keep the key: a memory that says a token was rotated is
+    still useful, and the citation stays readable."""
+    clean, found = redact("set GITHUB_TOKEN=ghp_AbCdEfGhIjKlMnOpQrStUvWxYz0123456789 in CI")
+    assert "GITHUB_TOKEN" in clean and "ghp_AbCdEfGhIjKlMnOpQrStUvWxYz0123456789" not in clean
+    assert found

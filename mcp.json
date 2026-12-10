@@ -1,8 +1,0 @@
-{
-  "mcpServers": {
-    "memtree": {
-      "command": "/Users/mlvpatel/.mahtools/memTREE/.venv/bin/memtree",
-      "args": ["mcp"]
-    }
-  }
-}

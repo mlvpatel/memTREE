@@ -8,25 +8,29 @@ import sys
 from typing import Optional
 
 from .config import get_profile
-from .consolidate import consolidate
+from .consolidate import consolidate, record_fact
 from .errors import MemTreeError
-from .factory import make_embedder, make_llm, make_reranker
+from .factory import make_embedder, make_llm, make_reranker, requested_reranker
 from .kg import KnowledgeGraph, kg_boost_fn
 from .llm import as_callable
-from .redact import redact, scrub_warn
+from .redact import redact, scrub_fact, scrub_warn
 from .retrieve import RetrievalResult, search
+from .schema import clock
 from .serialize import serialize
 from .store import TIERS, Record, Store
 
 
+_CONFIGURED = object()  # "use the configured reranker"; None means none
+
+
 class MemTree:
-    def __init__(self, project: str, *, embedder=None, llm=None, reranker=None):
+    def __init__(self, project: str, *, embedder=None, llm=None, reranker=_CONFIGURED):
         self.project = project
         self.store = Store(project)
         self.embedder = embedder or make_embedder()
         self.kg = KnowledgeGraph(self.store.con)
         self._llm = llm if llm is not None else make_llm()
-        self._reranker = reranker if reranker is not None else make_reranker()
+        self._reranker = make_reranker() if reranker is _CONFIGURED else reranker
 
     def add(
         self,
@@ -37,6 +41,8 @@ class MemTree:
         infer: bool = False,
         at: Optional[float] = None,
         entities: Optional[list] = None,
+        refused: Optional[list[str]] = None,
+        stated: Optional[list[str]] = None,
     ) -> list[str]:
         if tier not in TIERS:
             raise MemTreeError(f"invalid tier {tier!r}; expected one of {TIERS}")
@@ -58,6 +64,8 @@ class MemTree:
             source=source,
             at=at,
             entities=entities,
+            refused=refused,
+            stated=stated,
         )
 
     def search(
@@ -89,12 +97,33 @@ class MemTree:
             return self.kg.invalidate_predicate(predicate) > 0
         if not mid:
             raise MemTreeError("forget requires an id or predicate")
-        return self.store.invalidate(mid)
+        return self.kg.forget_memory(mid)  # and the facts it states
+
+    def purge(self, mid: str) -> bool:
+        """Hard-remove one memory's text everywhere (audited). Use `forget` for
+        normal supersede — this is for a secret that must not survive."""
+        return self.store.purge(mid)
 
     def reconcile(
-        self, observation: str, *, source: Optional[str] = None, at: Optional[float] = None
+        self,
+        observation: str,
+        *,
+        source: Optional[str] = None,
+        at: Optional[float] = None,
+        refused: Optional[list[str]] = None,
+        stated: Optional[list[str]] = None,
     ) -> list[str]:
-        return self.add(observation, tier="semantic", source=source, infer=True, at=at)
+        """`refused` collects why any fact was refused as out of order, and `stated` the
+        id of the memory stating each fact recorded, one per fact."""
+        return self.add(
+            observation,
+            tier="semantic",
+            source=source,
+            infer=True,
+            at=at,
+            refused=refused,
+            stated=stated,
+        )
 
     # ---- temporal knowledge graph (deterministic, no LLM required) ----
     def set_fact(
@@ -106,12 +135,15 @@ class MemTree:
         at: Optional[float] = None,
         source: Optional[str] = None,
     ) -> None:
-        """Assert subject-predicate-object, superseding any prior value (keep both)."""
-        subject = scrub_warn(subject, label="subject") or ""
-        predicate = scrub_warn(predicate, label="predicate") or ""
-        obj = scrub_warn(obj, label="object") or ""
+        """Assert subject-predicate-object, superseding any prior value (keep both).
+        `recall_facts` and `search` both see the new value and stop seeing the old."""
+        fact = scrub_fact(subject, predicate, obj)
+        if fact != (subject, predicate, obj):
+            print("memTREE: redacted a secret in a fact before storing", file=sys.stderr)
         source = scrub_warn(source, label="source")
-        self.kg.set_fact(subject, predicate, obj, at=at, source_id=source)
+        record_fact(
+            self.store, self.embedder, self.kg, fact, text=" ".join(fact), source=source, at=at
+        )
 
     def recall_facts(
         self,
@@ -141,12 +173,17 @@ class MemTree:
             row["tier"]: row["c"]
             for row in con.execute("SELECT tier, COUNT(*) c FROM memories GROUP BY tier")
         }
-        active = con.execute("SELECT COUNT(*) c FROM memories WHERE invalid_at IS NULL").fetchone()[
-            "c"
-        ]
+        now = clock(con)  # active = true now
+        active = con.execute(
+            "SELECT COUNT(*) c FROM memories WHERE valid_from<=? AND "
+            "(invalid_at IS NULL OR invalid_at>?)",
+            (now, now),
+        ).fetchone()["c"]
         edges = con.execute("SELECT COUNT(*) c FROM edges").fetchone()["c"]
         requested = os.environ.get("MEMTREE_EMBED") or get_profile().embedder
         runtime = getattr(self.embedder, "model", None)
+        rr = self._reranker
+        reranker = None if rr is None else getattr(rr, "name", type(rr).__name__)
         return {
             "project": self.project,
             "total": self.store.count(),
@@ -157,6 +194,8 @@ class MemTree:
             "embedder_requested": requested,
             "embedder_runtime": runtime,
             "embedder_stub": runtime == "stub",
+            "reranker_requested": requested_reranker(),
+            "reranker": reranker,  # None: fused order
             "db": str(self.store.path),
         }
 
@@ -165,3 +204,12 @@ class MemTree:
 
     def close(self) -> None:
         self.store.close()
+
+    def __enter__(self) -> "MemTree":
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        """`with MemTree(project) as mt:` — closing matters: an open connection
+        holds its sqlite file handles (and, after a failure, could hold a write
+        lock) until the interpreter gets around to collecting it."""
+        self.close()

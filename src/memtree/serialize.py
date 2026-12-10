@@ -11,9 +11,24 @@ from .store import Record
 _FIELDS = ["id", "tier", "text", "valid_from", "source"]
 
 
+# JSON leaves these raw, but str.splitlines() ends a line at each
+_LINE_BREAKS = str.maketrans({"\u2028": "\\u2028", "\u2029": "\\u2029", "\x85": "\\u0085"})
+
+
 def _esc(s: str) -> str:
-    """Keep TOON columns intact: no field may carry the row/column separators."""
-    return s.replace("\n", " ").replace("|", "/")
+    """A cell that could break its row or column, or lose its edge spaces, is quoted
+    as a JSON string (TOON's own rule), so it reads back verbatim (rule R2). A quoted
+    cell may hold ' | ', so a reader must decode it as JSON, not split the row."""
+    if s.isprintable() and s == s.strip() and not any(c in s for c in '|"\\'):
+        return s
+    quoted = json.dumps(s, ensure_ascii=False)
+    return quoted.translate(_LINE_BREAKS)
+
+
+def _when(t: object) -> str:
+    """Whole seconds, or the value as text where a store from before timestamps were
+    validated holds something that is not a number."""
+    return f"{t:.0f}" if isinstance(t, (int, float)) else _esc(str(t))
 
 
 def to_toon(records: List[Record]) -> str:
@@ -25,7 +40,7 @@ def to_toon(records: List[Record]) -> str:
             _esc(r.id),
             _esc(r.tier),
             _esc(r.text),
-            f"{r.valid_from:.0f}",
+            _when(r.valid_from),
             _esc(r.source or ""),
         ]
         lines.append("  " + " | ".join(cells))

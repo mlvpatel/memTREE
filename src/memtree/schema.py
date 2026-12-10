@@ -7,13 +7,20 @@ advertise it as the running store.
 
 from __future__ import annotations
 
+import math
 import sqlite3
+import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from typing import Optional
 
 from .errors import SchemaVersionError
 
 SCHEMA_VERSION = 1
+
+# A now the store recorded may run this far ahead of the wall clock and still win: an
+# NTP step or a resumed VM. Further ahead, the clock was wrong when it was recorded.
+CLOCK_STEP_BACK = 3600.0
 
 # target_version -> migrator. Bump SCHEMA_VERSION only when DDL actually changes;
 # an empty dict means older DBs without a matching step are refused.
@@ -34,7 +41,7 @@ CREATE TABLE IF NOT EXISTS memories (
     dim        INTEGER,
     entities   TEXT,                     -- json array
     valid_from REAL NOT NULL,
-    invalid_at REAL,                     -- NULL = still valid
+    invalid_at REAL,                     -- NULL = no end recorded
     source     TEXT,
     ts         REAL NOT NULL
 );
@@ -45,7 +52,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(mid UNINDEXED, text);
 CREATE TABLE IF NOT EXISTS history (
     id       TEXT PRIMARY KEY,
     mid      TEXT NOT NULL,
-    event    TEXT NOT NULL,              -- add | invalidate | reembed | edge_add | edge_invalidate | edge_reopen
+    event    TEXT NOT NULL,              -- add | invalidate | restore | reembed | purge | edge_add | edge_invalidate | edge_reopen | edge_link
     old_text TEXT,
     new_text TEXT,
     ts       REAL NOT NULL
@@ -110,8 +117,43 @@ def _apply_version(con: sqlite3.Connection) -> None:
     for target in range(stored + 1, SCHEMA_VERSION + 1):
         step = MIGRATIONS.get(target)
         if step is None:
-            raise SchemaVersionError(
-                f"no migration from schema_version {target - 1} to {target}"
-            )
+            raise SchemaVersionError(f"no migration from schema_version {target - 1} to {target}")
         step(con)
         con.execute("UPDATE meta SET value=? WHERE key='schema_version'", (str(target),))
+
+
+def _recorded(con: sqlite3.Connection) -> Optional[float]:
+    """The now the store last recorded; None if there is none, or it is unreadable."""
+    row = con.execute("SELECT value FROM meta WHERE key='clock'").fetchone()
+    try:
+        last = float(row[0]) if row else None
+    except ValueError:
+        return None
+    return last if last is not None and math.isfinite(last) else None
+
+
+def clock(con: sqlite3.Connection) -> float:
+    """Now, for this store: the wall clock, but not earlier than a now it recorded up
+    to CLOCK_STEP_BACK ago. Current reads are as of now, so a clock stepped back would
+    otherwise make the present look like the future."""
+    wall = time.time()
+    last = _recorded(con)
+    return last if last is not None and wall < last <= wall + CLOCK_STEP_BACK else wall
+
+
+def tick(con: sqlite3.Connection) -> float:
+    """`clock` for a write, recorded as the store's latest now. While the wall clock
+    trails a recorded now, each write still gets a later instant, so writes stay in
+    order and none collapses to nothing. Call inside the write transaction."""
+    wall = time.time()
+    last = _recorded(con)
+    if last is not None and wall <= last <= wall + CLOCK_STEP_BACK:
+        now = math.nextafter(last, math.inf)
+    else:
+        now = wall
+    con.execute(
+        "INSERT INTO meta(key,value) VALUES('clock',?)"
+        " ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        (repr(now),),
+    )
+    return now

@@ -15,11 +15,13 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
-import time
 import uuid
 from typing import Callable, Optional
 
-from .errors import MemTreeError
+from .errors import FactOrderError
+from .schema import clock, immediate, tick
+from .store import cut_memory_short, extend_memory, retire_memory
+from .validate import validate_at
 
 
 def _toks(s: str) -> set[str]:
@@ -55,7 +57,22 @@ class KnowledgeGraph:
     ) -> bool:
         """Insert an edge. Returns False (and changes nothing) if the exact
         (subject,predicate,object,valid_from) already exists — never resurrects."""
-        vf = time.time() if valid_from is None else valid_from
+        valid_from = validate_at(valid_from, field="valid_from")
+        with immediate(self.con):
+            now = tick(self.con)
+            vf = now if valid_from is None else valid_from
+            return self._insert_edge(subject, predicate, obj, vf, confidence, source_id)
+
+    # ---- commit-free primitives: callers own the transaction ----
+    def _insert_edge(
+        self,
+        subject: str,
+        predicate: str,
+        obj: str,
+        vf: float,
+        confidence: float,
+        source_id: Optional[str],
+    ) -> bool:
         cur = self.con.execute(
             "INSERT INTO edges"
             "(subject,predicate,object,valid_from,invalid_at,confidence,source_id)"
@@ -66,52 +83,246 @@ class KnowledgeGraph:
         inserted = bool(cur.rowcount)
         if inserted:
             self._audit("edge_add", subject, predicate, {"object": obj, "valid_from": vf}, vf)
-        self.con.commit()
         return inserted
+
+    def _close(self, where: str, params: tuple, at: float) -> int:
+        """Close the valid edges matching `where` (a fixed fragment), bring forward any
+        end still ahead of `at` and now (a value due to end later is current too), and
+        retire each memory that states nothing still open, at its latest fact's end:
+        search reads memories, so one left behind would keep presenting the old fact as
+        current."""
+        match = " WHERE invalid_at IS NULL AND " + where
+        sources = self.con.execute("SELECT DISTINCT source_id FROM edges" + match, params)
+        stated_by = [r["source_id"] for r in sources if r["source_id"]]
+        closed = self.con.execute("UPDATE edges SET invalid_at=?" + match, (at, *params)).rowcount
+        closed += self._cut_ends(where, params, at, ahead_of=clock(self.con))
+        for mid in stated_by:
+            end = self._memory_end(mid, at)
+            if end is not None:
+                retire_memory(self.con, mid, end)
+        return int(closed)
+
+    def _memory_end(self, mid: str, at: float) -> Optional[float]:
+        """When a memory stops being true: the latest end among the facts it states that
+        held (`at` if none did), or None while one of them is still open."""
+        return self.con.execute(
+            "SELECT CASE WHEN COUNT(*) = COUNT(invalid_at) THEN"
+            " COALESCE(MAX(CASE WHEN invalid_at > valid_from THEN invalid_at END), ?) END"
+            " AS v FROM edges WHERE source_id=?",
+            (at, mid),
+        ).fetchone()["v"]
+
+    def _close_edges(self, subject: str, predicate: str, obj: Optional[str], at: float) -> int:
+        if obj is None:
+            closed = self._close("subject=? AND predicate=?", (subject, predicate), at)
+        else:
+            where = "subject=? AND predicate=? AND object=?"
+            closed = self._close(where, (subject, predicate, obj), at)
+        if closed:
+            detail = {"object": obj, "at": at, "closed": closed}
+            self._audit("edge_invalidate", subject, predicate, detail, at)
+        return closed
+
+    def check_order(self, subject: str, predicate: str, at: float, now: float) -> None:
+        """Refuse a write that would overlap the pair's recorded history: one older than
+        the newest fact that held, valid or not, or than the end of one, up to now. A fact
+        closed before it began (forgotten while future-dated, or invalidated with an
+        earlier date) never held, so it bounds nothing. An end still ahead is not history
+        yet: `close_others` brings it forward instead. `now` is the clock reading the
+        write's own time came from: read twice, a write at now would look older."""
+        newest = self.con.execute(
+            "SELECT MAX(MAX(valid_from, COALESCE(MIN(invalid_at, ?), valid_from))) AS v"
+            " FROM edges WHERE subject=? AND predicate=?"
+            " AND (invalid_at IS NULL OR invalid_at > valid_from)",
+            (now, subject, predicate),
+        ).fetchone()["v"]
+        if newest is not None and at < newest:
+            fix = (
+                "it is dated in the future, so not current yet (the subject's timeline "
+                "shows it, with its memory as source_id): if that is wrong, forget that "
+                "memory (or invalidate the fact) first. A value it was to replace still ends "
+                "where it was to begin until set again (set_fact / memory_fact); reconcile "
+                "keeps that end"
+                if newest > now
+                else "use query(at=...) to read history — never rewrite it"
+            )
+            raise FactOrderError(
+                f"set_fact at={at} predates the recorded history of "
+                f"({subject!r}, {predicate!r}), which runs to {newest}; {fix}",
+                newest,
+            )
+
+    def current(self, subject: str, predicate: str, obj: str, at: float) -> Optional[sqlite3.Row]:
+        """The edge for exactly this fact that holds at `at`, open or due to end later:
+        a write at `at` keeps it as it is."""
+        return self.con.execute(
+            "SELECT * FROM edges WHERE subject=? AND predicate=? AND object=? "
+            "AND valid_from <= ? AND (invalid_at IS NULL OR invalid_at > ?) "
+            "ORDER BY valid_from DESC LIMIT 1",
+            (subject, predicate, obj, at, at),
+        ).fetchone()
+
+    def link(self, edge: sqlite3.Row, source_id: str) -> None:
+        """Point an edge that holds at the memory that states it, keeping its end."""
+        self.con.execute(
+            "UPDATE edges SET source_id=? "
+            "WHERE subject=? AND predicate=? AND object=? AND valid_from=?",
+            (source_id, edge["subject"], edge["predicate"], edge["object"], edge["valid_from"]),
+        )
+        detail = {"object": edge["object"], "valid_from": edge["valid_from"]}
+        self._audit("edge_link", edge["subject"], edge["predicate"], detail, edge["valid_from"])
+
+    def clear_end(self, edge: sqlite3.Row) -> None:
+        """Make a value that holds open-ended again, and the memory stating it: saying
+        it holds is newer than the end planned for it. This is how a value comes back
+        after the future value that was to replace it is forgotten."""
+        if edge["invalid_at"] is None:
+            return
+        key = (edge["subject"], edge["predicate"], edge["object"], edge["valid_from"])
+        self.con.execute(
+            "UPDATE edges SET invalid_at=NULL "
+            "WHERE subject=? AND predicate=? AND object=? AND valid_from=?",
+            key,
+        )
+        detail = {
+            "object": edge["object"],
+            "valid_from": edge["valid_from"],
+            "was": edge["invalid_at"],
+        }
+        self._audit("edge_reopen", edge["subject"], edge["predicate"], detail, clock(self.con))
+        if edge["source_id"]:
+            mid, was = edge["source_id"], edge["invalid_at"]
+            extend_memory(self.con, mid, was, self._memory_end(mid, was))
+
+    def reopen(
+        self, subject: str, predicate: str, obj: str, valid_from: float, source_id: Optional[str]
+    ) -> None:
+        """Make an existing edge valid and point it at the memory that states it."""
+        self.con.execute(
+            "UPDATE edges SET invalid_at=NULL, source_id=? "
+            "WHERE subject=? AND predicate=? AND object=? AND valid_from=?",
+            (source_id, subject, predicate, obj, valid_from),
+        )
+        detail = {"object": obj, "valid_from": valid_from}
+        self._audit("edge_reopen", subject, predicate, detail, valid_from)
+
+    def close_others(self, subject: str, predicate: str, obj: str, at: float) -> None:
+        """End every current value of the pair except `obj`, and bring forward to `at`
+        any other end still ahead of it: from `at` the pair has one value (rule T1).
+        `obj` holding at `at` keeps its own planned end."""
+        params = (subject, predicate, obj)
+        closed = self._close("subject=? AND predicate=? AND object<>?", params, at)
+        if closed:
+            detail = {"object": None, "at": at, "closed": closed}
+            self._audit("edge_invalidate", subject, predicate, detail, at)
+        self._cut_ends(
+            "subject=? AND predicate=? AND NOT (object=? AND valid_from <= ?)",
+            (subject, predicate, obj, at),
+            at,
+        )
+
+    def _cut_ends(
+        self, where: str, params: tuple, at: float, *, ahead_of: Optional[float] = None
+    ) -> int:
+        """Bring forward to `at` every end later than `at` (and than `ahead_of`, so an
+        end already past stays recorded) among the edges matching `where` (a fixed
+        fragment) that held, and the end of each memory stating one. Returns how many."""
+        after = at if ahead_of is None else max(at, ahead_of)
+        due = self.con.execute(
+            "SELECT rowid, subject, predicate, object, invalid_at, source_id"
+            " FROM edges WHERE " + where + " AND invalid_at > ? AND invalid_at > valid_from",
+            (*params, after),
+        ).fetchall()
+        for e in due:
+            self.con.execute("UPDATE edges SET invalid_at=? WHERE rowid=?", (at, e["rowid"]))
+            detail = {"object": e["object"], "at": at, "was": e["invalid_at"]}
+            self._audit("edge_invalidate", e["subject"], e["predicate"], detail, at)
+            end = self._memory_end(e["source_id"], at) if e["source_id"] else None
+            if end is not None:
+                cut_memory_short(self.con, e["source_id"], end)
+        return len(due)
+
+    def assert_edge(
+        self, subject: str, predicate: str, obj: str, at: float, source_id: Optional[str]
+    ) -> None:
+        """Make `obj` true from `at`, alongside whatever else is current."""
+        if not self._insert_edge(subject, predicate, obj, at, 1.0, source_id):
+            # The exact (subject,predicate,obj,at) edge already exists (invalidated):
+            # ON CONFLICT DO NOTHING would leave the fact out, so REOPEN it.
+            self.reopen(subject, predicate, obj, at, source_id)
+
+    def forget_memory(self, mid: str, *, at: Optional[float] = None) -> bool:
+        """Retire a memory and close every fact it states, so `recall` stops too. A fact
+        due to end later ends at `at` instead, and the memory ends with the last of its
+        facts to have held, so the two agree. One that already ended stays as recorded,
+        whatever `at` says (an end in the past is history), and its facts end with it."""
+        at = validate_at(at)
+        with immediate(self.con):
+            now = tick(self.con)
+            # In SQL: a store from before validation can hold text there, read as later.
+            row = self.con.execute(
+                "SELECT invalid_at, invalid_at IS NULL OR invalid_at > ? AS open"
+                " FROM memories WHERE id=?",
+                (now, mid),
+            ).fetchone()
+            ended = row is not None and not row["open"]
+            when = row["invalid_at"] if ended else now if at is None else at
+            # Its facts end too, even if the memory was retired alone before: left open,
+            # recall would keep what search dropped. Only its own: another memory may
+            # state the same triple, from another time.
+            stated = self.con.execute(
+                "SELECT subject, predicate, object FROM edges WHERE source_id=? AND invalid_at IS NULL",
+                (mid,),
+            ).fetchall()
+            closed = self._close("source_id=?", (mid,), when)
+            for e in stated:
+                detail = {"object": e["object"], "at": when, "closed": 1}
+                self._audit("edge_invalidate", e["subject"], e["predicate"], detail, when)
+            retired = False
+            if row is not None and not ended:
+                held = self._memory_end(mid, when)  # None only while a fact is open
+                end = when if held is None else max(when, held)
+                retired = retire_memory(self.con, mid, end) or cut_memory_short(self.con, mid, end)
+            return retired or closed > 0
+
+    def outdated_until(self, subject: str, predicate: str, at: float) -> float:
+        """How long a note dated `at`, refused as outdated, stays history: until the
+        pair's next value began, and not at all if a value held at `at`. Either way it
+        never shows beside a value."""
+        held = self.con.execute(
+            "SELECT 1 FROM edges WHERE subject=? AND predicate=? AND valid_from <= ?"
+            " AND (invalid_at IS NULL OR invalid_at > ?) LIMIT 1",
+            (subject, predicate, at, at),
+        ).fetchone()
+        if held is not None:
+            return at
+        row = self.con.execute(
+            "SELECT MIN(valid_from) AS v FROM edges WHERE subject=? AND predicate=?"
+            " AND valid_from > ? AND (invalid_at IS NULL OR invalid_at > valid_from)",
+            (subject, predicate, at),
+        ).fetchone()
+        return at if row["v"] is None else float(row["v"])
 
     def invalidate(
         self, subject: str, predicate: str, obj: Optional[str] = None, *, at: Optional[float] = None
     ) -> int:
-        at = time.time() if at is None else at
-        if obj is None:
-            cur = self.con.execute(
-                "UPDATE edges SET invalid_at=? WHERE subject=? AND predicate=? AND invalid_at IS NULL",
-                (at, subject, predicate),
-            )
-        else:
-            cur = self.con.execute(
-                "UPDATE edges SET invalid_at=? WHERE subject=? AND predicate=? AND object=? "
-                "AND invalid_at IS NULL",
-                (at, subject, predicate, obj),
-            )
-        if cur.rowcount:
-            self._audit(
-                "edge_invalidate",
-                subject,
-                predicate,
-                {"object": obj, "at": at, "closed": cur.rowcount},
-                at,
-            )
-        self.con.commit()
-        return cur.rowcount
+        at = validate_at(at)
+        with immediate(self.con):
+            now = tick(self.con)
+            at = now if at is None else at
+            return self._close_edges(subject, predicate, obj, at)
 
     def invalidate_predicate(self, predicate: str, *, at: Optional[float] = None) -> int:
         """Soft-invalidate every currently-valid edge with this predicate."""
-        at = time.time() if at is None else at
-        cur = self.con.execute(
-            "UPDATE edges SET invalid_at=? WHERE predicate=? AND invalid_at IS NULL",
-            (at, predicate),
-        )
-        if cur.rowcount:
-            self._audit(
-                "edge_invalidate",
-                "*",
-                predicate,
-                {"object": None, "at": at, "closed": cur.rowcount},
-                at,
-            )
-        self.con.commit()
-        return cur.rowcount
+        at = validate_at(at)
+        with immediate(self.con):
+            now = tick(self.con)
+            at = now if at is None else at
+            closed = self._close("predicate=?", (predicate,), at)
+            if closed:
+                detail = {"object": None, "at": at, "closed": closed}
+                self._audit("edge_invalidate", "*", predicate, detail, at)
+            return closed
 
     def set_fact(
         self,
@@ -127,43 +338,30 @@ class KnowledgeGraph:
         pair afterward (rule T1: the current fact is never lost or corrupted).
 
         Rejects `at` older than the newest fact (as-of READS explore history;
-        out-of-order WRITES would corrupt the timeline). A no-op only when `obj`
-        is ALREADY the current valid fact."""
-        at = time.time() if at is None else at
+        out-of-order WRITES would corrupt the timeline). If `obj` already holds at `at`
+        it ends the pair's other values and clears any end planned for `obj`: saying it
+        holds is newer than that plan.
 
-        # Ordering guard against the newest edge for the pair (valid or not).
-        newest = self.con.execute(
-            "SELECT MAX(valid_from) AS v FROM edges WHERE subject=? AND predicate=?",
-            (subject, predicate),
-        ).fetchone()["v"]
-        if newest is not None and at < newest:
-            raise MemTreeError(
-                f"set_fact at={at} predates the latest fact for "
-                f"({subject!r}, {predicate!r}) at {newest}; "
-                "use query(at=...) to read history — never rewrite it"
-            )
+        `source_id` is the memory that STATES this fact: it is retired when the last
+        fact it states ends. To merely cite a memory, use `MemTree.set_fact(source=)`.
 
-        # No-op only if obj is already the CURRENT (valid) fact — not merely the
-        # newest row, which may be an already-invalidated edge.
-        already_current = self.con.execute(
-            "SELECT 1 FROM edges WHERE subject=? AND predicate=? AND object=? AND invalid_at IS NULL",
-            (subject, predicate, obj),
-        ).fetchone()
-        if already_current is not None:
-            return
-
-        self.invalidate(subject, predicate, at=at)
-        if not self.add_triple(subject, predicate, obj, valid_from=at, source_id=source_id):
-            # The exact (subject,predicate,obj,at) edge already exists (invalidated):
-            # ON CONFLICT DO NOTHING would leave the pair with ZERO valid facts, so
-            # REOPEN that edge instead — obj becomes current, valid from `at`.
-            self.con.execute(
-                "UPDATE edges SET invalid_at=NULL, source_id=? "
-                "WHERE subject=? AND predicate=? AND object=? AND valid_from=?",
-                (source_id, subject, predicate, obj, at),
-            )
-            self._audit("edge_reopen", subject, predicate, {"object": obj, "valid_from": at}, at)
-            self.con.commit()
+        Reads the current fact and then writes based on it, so the WHOLE sequence
+        runs in one write transaction — concurrent writers that each closed "the
+        current" fact and then inserted their own left the pair with several
+        valid facts at once (rule T1)."""
+        at = validate_at(at)
+        with immediate(self.con):
+            # "Now" is read under the lock: a writer that waited for it must not be
+            # refused as older than the one it waited for.
+            now = tick(self.con)
+            when = now if at is None else at
+            self.check_order(subject, predicate, when, now)
+            self.close_others(subject, predicate, obj, when)
+            edge = self.current(subject, predicate, obj, when)
+            if edge is None:
+                self.assert_edge(subject, predicate, obj, when, source_id)
+            else:
+                self.clear_end(edge)
 
     def query(
         self,
@@ -172,6 +370,7 @@ class KnowledgeGraph:
         predicate: Optional[str] = None,
         at: Optional[float] = None,
     ) -> list[dict]:
+        at = validate_at(at)
         clause = ["1=1"]
         params: list = []
         if subject:
@@ -180,11 +379,9 @@ class KnowledgeGraph:
         if predicate:
             clause.append("predicate=?")
             params.append(predicate)
-        if at is not None:
-            clause.append("valid_from<=? AND (invalid_at IS NULL OR invalid_at>?)")
-            params += [at, at]
-        else:
-            clause.append("invalid_at IS NULL")
+        at = clock(self.con) if at is None else at  # current = true now
+        clause.append("valid_from<=? AND (invalid_at IS NULL OR invalid_at>?)")
+        params += [at, at]
         # clause = fixed fragments; newest-first with a stable rowid tie-break so
         # recall_facts()[0] is deterministic when valid_from values collide.
         sql = (

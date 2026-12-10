@@ -1,5 +1,6 @@
 """Regression tests for the code-review findings (one section per finding)."""
 
+import os
 import pytest
 
 from memtree.cli import main as cli_main
@@ -13,6 +14,10 @@ from memtree.store import Record, Store
 
 
 def _call(n, a, i=1):
+    a = dict(a)
+    project = a.pop("project", None)
+    if project:  # the host binds the project, never the model (see test_mcp.py)
+        os.environ["MEMTREE_PROJECT"] = project
     return handle(
         {"jsonrpc": "2.0", "id": i, "method": "tools/call", "params": {"name": n, "arguments": a}}
     )
@@ -166,7 +171,7 @@ def test_toon_escapes_all_fields():
 
     out = to_toon([rec("pipe|in|text", "src|x"), rec("plain", None)])
     row = out.splitlines()[1]
-    assert row.count("|") == 4  # exactly the 4 column separators survive
+    assert '| "pipe|in|text" |' in row and row.endswith('| "src|x"')  # quoted, verbatim
 
 
 # --- #11: bm25 params follow the tokens the MATCH actually uses --------------

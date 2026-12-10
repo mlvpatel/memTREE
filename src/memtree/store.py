@@ -3,7 +3,8 @@
 Invariants enforced here:
 - one <project>.db per project (physical isolation)
 - parameterized SQL only
-- NO DELETE in write paths — `forget` sets invalid_at (supersede, don't overwrite)
+- NO DELETE in write paths — `forget` sets invalid_at (supersede, don't overwrite);
+  the sole exception is the audited `purge` admin path (rules/RULES.md T2)
 - one (model, dim) per DB (embedder-identity guard)
 Adapts the mempalace/backends/base.py (MIT) collection contract + check_embedder_identity,
 and the mem0/memory/storage.py (Apache-2.0) history-table idea.
@@ -11,6 +12,7 @@ and the mem0/memory/storage.py (Apache-2.0) history-table idea.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 import time
@@ -20,10 +22,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
-from .errors import DimensionMismatchError, EmbedderIdentityMismatchError
+from .errors import DimensionMismatchError, EmbedderIdentityMismatchError, MemTreeError
 from .lexical import fts_match_query
-from .project import project_db_path
-from .schema import apply_schema, immediate
+from .project import project_db_path, restrict_db_files
+from .schema import apply_schema, clock, immediate, tick
+from .validate import validate_at
 
 
 def _encode(vec: Optional[list[float]]) -> Optional[bytes]:
@@ -84,6 +87,7 @@ def _to_record(row: sqlite3.Row, score: float = 0.0) -> Record:
 
 
 TIERS = ("episodic", "semantic", "procedural")
+_PURGED_FACT = "edge:purged"  # stands in for a purged fact's `edge:subject:predicate`
 
 _WAL_ATTEMPTS = 50
 _WAL_RETRY_DELAY_S = 0.02  # 50 x 20ms = 1s budget, far longer than a first write
@@ -117,6 +121,59 @@ def _enable_wal(con: sqlite3.Connection) -> None:
         raise last
 
 
+def retire_memory(con: sqlite3.Connection, mid: str, at: float) -> bool:
+    """Supersede one memory, audited; False if it is unknown or already retired.
+    Caller owns the transaction."""
+    cur = con.execute(
+        "UPDATE memories SET invalid_at=? WHERE id=? AND invalid_at IS NULL", (at, mid)
+    )
+    if not cur.rowcount:
+        return False
+    con.execute(
+        "INSERT INTO history(id,mid,event,old_text,new_text,ts) VALUES(?,?,?,?,?,?)",
+        (uuid.uuid4().hex, mid, "invalidate", None, None, at),
+    )
+    return True
+
+
+def cut_memory_short(con: sqlite3.Connection, mid: str, at: float) -> bool:
+    """Bring a memory's end, if it is later than `at`, forward to `at`, audited with the
+    old end; False if there was none. Caller owns the transaction."""
+    row = con.execute("SELECT invalid_at FROM memories WHERE id=? AND invalid_at>?", (mid, at))
+    was = row.fetchone()
+    if was is None:
+        return False
+    con.execute("UPDATE memories SET invalid_at=? WHERE id=?", (at, mid))
+    con.execute(
+        "INSERT INTO history(id,mid,event,old_text,new_text,ts) VALUES(?,?,?,?,?,?)",
+        (uuid.uuid4().hex, mid, "invalidate", None, json.dumps({"was": was["invalid_at"]}), at),
+    )
+    return True
+
+
+def extend_memory(con: sqlite3.Connection, mid: str, since: float, end: Optional[float]) -> None:
+    """Move a memory's end later, to `end` (None: current again), audited with the old
+    end, if it ended at or after `since`: one forgotten before then stays forgotten.
+    Caller owns the transaction."""
+    row = con.execute(
+        "SELECT invalid_at FROM memories WHERE id=? AND invalid_at >= ?", (mid, since)
+    ).fetchone()
+    if row is None or (end is not None and end <= row["invalid_at"]):
+        return
+    con.execute("UPDATE memories SET invalid_at=? WHERE id=?", (end, mid))
+    con.execute(
+        "INSERT INTO history(id,mid,event,old_text,new_text,ts) VALUES(?,?,?,?,?,?)",
+        (
+            uuid.uuid4().hex,
+            mid,
+            "restore",
+            None,
+            json.dumps({"was": row["invalid_at"]}),
+            clock(con),
+        ),
+    )
+
+
 class Store:
     def __init__(self, project: str):
         self.project = project
@@ -127,12 +184,20 @@ class Store:
         # WAL: readers don't block the writer (concurrent CLI + MCP host on one db)
         _enable_wal(self.con)
         apply_schema(self.con)
+        restrict_db_files(self.path)  # memories are private to this user
 
     def checkpoint(self) -> None:
         """Fold the WAL back into the main .db file. WAL mode means recent writes
         can live ONLY in `<path>-wal` until this runs — a plain `cp <project>.db`
-        without it can silently miss them. Call before any file-level backup."""
-        self.con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        without it can silently miss them. Call before any file-level backup.
+        Raises if another process kept it from finishing: SQLite only reports that
+        in the result, and the file is then NOT safe to copy."""
+        busy = self.con.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]
+        if busy:
+            raise MemTreeError(
+                "the store is in use by another process, so recent writes are not all in the "
+                ".db file yet; close other memtree processes and try again"
+            )
 
     def ensure_identity(self, model: Optional[str], dim: Optional[int]) -> None:
         if model is None or dim is None:
@@ -146,18 +211,25 @@ class Store:
             # Same (model, dim) → ok; mismatch still raises.
             with immediate(self.con):
                 self.con.execute(
-                    "INSERT INTO meta(key,value) VALUES('embedder',?) "
-                    "ON CONFLICT(key) DO NOTHING",
+                    "INSERT INTO meta(key,value) VALUES('embedder',?) ON CONFLICT(key) DO NOTHING",
                     (want,),
                 )
-                row = self.con.execute(
-                    "SELECT value FROM meta WHERE key='embedder'"
-                ).fetchone()
+                row = self.con.execute("SELECT value FROM meta WHERE key='embedder'").fetchone()
         if row is None:
             raise EmbedderIdentityMismatchError("embedder identity missing after insert")
-        if row["value"] != want:
+        self.check_identity(model, dim)
+
+    def check_identity(self, model: Optional[str], dim: Optional[int]) -> None:
+        """Refuse an embedder this store was not built with (rule S1). Reads need
+        this as much as writes: vectors from another model never match, so without
+        it every search says "(no memory)" over a store that is full. Unlike
+        `ensure_identity` it never sets the identity — a read must not lock one."""
+        have, want = self.embedder_identity(), f"{model}:{dim}"
+        if have is not None and have != want:
             raise EmbedderIdentityMismatchError(
-                f"db uses {row['value']} but got {want}; re-embed required"
+                f"this store was embedded with {have}, but the running embedder is {want}, "
+                "so it cannot be searched or added to. Its memories are intact: restore the "
+                "original embedder, or run `memtree reembed` to switch the store on purpose"
             )
 
     # ---- writes ----
@@ -172,15 +244,63 @@ class Store:
         entities: Optional[list] = None,
         source: Optional[str] = None,
         valid_from: Optional[float] = None,
+        invalid_at: Optional[float] = None,
         ts: Optional[float] = None,
     ) -> str:
-        if embedding is not None and dim is not None and len(embedding) != dim:
-            raise DimensionMismatchError(
-                f"embedding length {len(embedding)} != declared dim {dim}"
+        """Store one memory. With `invalid_at` it is history from the start: only an
+        as-of read finds it."""
+        # Validate BEFORE taking any lock: a bad value never reaches SQL, and a
+        # refusal cannot leave a transaction open.
+        valid_from = validate_at(valid_from, field="valid_from")
+        invalid_at = validate_at(invalid_at, field="invalid_at")
+        ts = validate_at(ts, field="ts")
+        self.admit(embedding, model, dim)
+        with immediate(self.con):
+            return self.insert(
+                text,
+                tier=tier,
+                embedding=embedding,
+                model=model,
+                dim=dim,
+                entities=entities,
+                source=source,
+                valid_from=valid_from,
+                invalid_at=invalid_at,
+                ts=ts,
             )
+
+    def admit(
+        self, embedding: Optional[list[float]], model: Optional[str], dim: Optional[int]
+    ) -> None:
+        """What must hold before the write lock is taken: the vector has the size it
+        claims, and the store accepts this embedder (the first write sets it)."""
+        if embedding is not None and dim is not None and len(embedding) != dim:
+            raise DimensionMismatchError(f"embedding length {len(embedding)} != declared dim {dim}")
         self.ensure_identity(model, dim)
+
+    def insert(
+        self,
+        text: str,
+        *,
+        tier: str,
+        embedding: Optional[list[float]],
+        model: Optional[str],
+        dim: Optional[int],
+        entities: Optional[list],
+        source: Optional[str],
+        valid_from: Optional[float],
+        ts: Optional[float],
+        invalid_at: Optional[float] = None,
+    ) -> str:
+        """`add` for a caller that already holds the write transaction (after `admit`),
+        so the memory lands together with whatever else that caller writes. Row, index
+        entry and audit row are one fact about the world: all land or none do."""
+        if model is not None and dim is not None:
+            # Again, under the lock: another process may have re-embedded the
+            # store since, and this vector could then never be found.
+            self.check_identity(model, dim)
         mid = uuid.uuid4().hex
-        now = time.time()
+        now = tick(self.con)
         vf = now if valid_from is None else valid_from
         t = now if ts is None else ts
         self.con.execute(
@@ -197,7 +317,7 @@ class Store:
                 dim,
                 json.dumps(entities or []),
                 vf,
-                None,
+                invalid_at,
                 source,
                 t,
             ),
@@ -207,22 +327,138 @@ class Store:
             "INSERT INTO history(id,mid,event,old_text,new_text,ts) VALUES(?,?,?,?,?,?)",
             (uuid.uuid4().hex, mid, "add", None, text, t),
         )
-        self.con.commit()
         return mid
 
     def invalidate(self, mid: str, *, at: Optional[float] = None) -> bool:
-        at = time.time() if at is None else at
-        cur = self.con.execute(
-            "UPDATE memories SET invalid_at=? WHERE id=? AND invalid_at IS NULL", (at, mid)
+        """Retire a memory that states no facts, or end it sooner if it was due to end
+        later; False if it had already ended. One that states facts is forgotten with
+        them (`MemTree.forget`): retired alone, search would drop what recall keeps."""
+        at = validate_at(at)
+        with immediate(self.con):
+            now = tick(self.con)
+            when = now if at is None else at
+            # Ended as of now, whatever `at` says: a recorded end is history, never moved.
+            # In SQL: a store from before validation can hold text there, read as later.
+            row = self.con.execute(
+                "SELECT invalid_at IS NULL OR invalid_at > ? AS open FROM memories WHERE id=?",
+                (now, mid),
+            ).fetchone()
+            if row is None or not row["open"]:
+                return False
+            if self.con.execute("SELECT 1 FROM edges WHERE source_id=?", (mid,)).fetchone():
+                raise MemTreeError(
+                    f"memory {mid} states facts: forget it with MemTree.forget, which ends them too"
+                )
+            return retire_memory(self.con, mid, when) or cut_memory_short(self.con, mid, when)
+
+    def purge(self, mid: str) -> bool:
+        """Remove every copy of one memory's text — the ONE audited exception to
+        "supersede, never delete" (rule T2).
+
+        `forget` is the normal path: it supersedes and keeps the row readable
+        forever. That is wrong for a secret that slipped past the redactor, and
+        the text lives in more places than the row: the FTS index, the history
+        bodies, the facts this memory states, and other memories with the same
+        text or stating the same fact (one that was true twice has two, and search
+        shows only the current one). All of it goes, and citations of it are
+        cleared; the audit trail stays as content-free tombstones (sha256), and
+        checkpoint + VACUUM rewrite the file so the freed pages cannot be read
+        back. Other facts about the same subject are untouched.
+
+        Admin-only: the CLI requires --yes and MCP does not expose it, so a
+        prompt-injected model can never destroy memory.
+        """
+        if not mid:
+            raise MemTreeError("purge requires a memory id")
+        with immediate(self.con):
+            row = self.con.execute("SELECT text FROM memories WHERE id=?", (mid,)).fetchone()
+            if row is None:
+                unfinished = self.con.execute(
+                    "SELECT 1 FROM history WHERE mid=? AND event='purge'", (mid,)
+                ).fetchone()
+        if row is None:
+            if unfinished:
+                self._erase_freed_pages()
+            return unfinished is not None
+        with immediate(self.con):
+            facts = self.con.execute(
+                "SELECT DISTINCT subject, predicate, object FROM edges "
+                "WHERE source_id IN (SELECT id FROM memories WHERE text=?)",
+                (row["text"],),
+            ).fetchall()
+            copies = self.con.execute("SELECT id, text FROM memories WHERE text=?", (row["text"],))
+            doomed = {r["id"]: r["text"] for r in copies}
+            for fact in facts:
+                stating = self.con.execute(
+                    "SELECT id, text FROM memories WHERE id IN (SELECT source_id FROM edges "
+                    "WHERE subject=? AND predicate=? AND object=?)",
+                    tuple(fact),
+                )
+                doomed = {**doomed, **{r["id"]: r["text"] for r in stating}}
+            for copy, text in doomed.items():
+                self.con.execute("DELETE FROM memories WHERE id=?", (copy,))
+                self.con.execute("DELETE FROM memories_fts WHERE mid=?", (copy,))
+                self.con.execute("UPDATE edges SET source_id=NULL WHERE source_id=?", (copy,))
+                self.con.execute("UPDATE memories SET source=NULL WHERE source=?", (copy,))
+                self.con.execute(
+                    "UPDATE history SET old_text=NULL, new_text=NULL WHERE mid=?", (copy,)
+                )
+                self._tombstone(copy, text)
+            for fact in facts:
+                self.con.execute(
+                    "DELETE FROM edges WHERE subject=? AND predicate=? AND object=?", tuple(fact)
+                )
+                self._blank_fact_history(*fact)
+                self._tombstone(_PURGED_FACT, " ".join(fact))
+            # FTS5 keeps a deleted row's postings — the secret's own tokens — in
+            # its segments until they are merged.
+            self.con.execute("INSERT INTO memories_fts(memories_fts) VALUES('optimize')")
+        self._erase_freed_pages()
+        return True
+
+    def _erase_freed_pages(self) -> None:
+        """Outside the transaction: VACUUM cannot run inside one. Checkpoint first so no
+        old page survives in the sidecar, then again AFTER the VACUUM — in WAL mode the
+        rebuilt db lands in the WAL, so without the second fold the freed pages stay
+        readable in the main file. Raises if a reader kept the old pages on disk."""
+        try:
+            self.checkpoint()
+            self.con.execute("VACUUM")
+            self.checkpoint()
+        except (MemTreeError, sqlite3.OperationalError) as e:
+            raise MemTreeError(
+                "the memory is removed, but another process has the store open, so its old "
+                "bytes are still on disk. Close other memtree processes and run the same "
+                "purge again to erase them"
+            ) from e
+        restrict_db_files(self.path)  # VACUUM rewrites the file
+
+    def _tombstone(self, mid: str, text: str) -> None:
+        digest = hashlib.sha256(text.encode()).hexdigest()
+        self.con.execute(
+            "INSERT INTO history(id,mid,event,old_text,new_text,ts) VALUES(?,?,?,?,?,?)",
+            (uuid.uuid4().hex, mid, "purge", None, f"sha256:{digest}", time.time()),
         )
-        if cur.rowcount:
-            self.con.execute(
-                "INSERT INTO history(id,mid,event,old_text,new_text,ts) VALUES(?,?,?,?,?,?)",
-                (uuid.uuid4().hex, mid, "invalidate", None, None, at),
-            )
-            self.con.commit()
-            return True
-        return False
+
+    def _blank_fact_history(self, subject: str, predicate: str, obj: str) -> None:
+        """Empty a purged fact's audit rows, keeping that they happened. Their `mid`
+        spells out the subject and predicate, so it goes too, unless it also belongs to
+        a fact that stays: same names, or others that spell the same key (`a:b`+`c` and
+        `a`+`b:c`, or a subject `*`)."""
+        blank = "UPDATE history SET mid=?, old_text=NULL, new_text=NULL WHERE mid=?"
+        pair = f"edge:{subject}:{predicate}"
+        self.con.execute(  # as the fact, or as the value planned to replace another
+            blank + " AND ? IN (json_extract(new_text,'$.object'), json_extract(new_text,'$.by'))",
+            (_PURGED_FACT, pair, obj),
+        )
+        for key in (pair, f"edge:*:{predicate}"):
+            in_use = self.con.execute(
+                "SELECT 1 FROM edges WHERE ? IN "
+                "('edge:' || subject || ':' || predicate, 'edge:*:' || predicate)",
+                (key,),
+            ).fetchone()
+            if in_use is None:
+                self.con.execute(blank, (_PURGED_FACT, key))
 
     # ---- reads ----
     def get(self, mid: str) -> Optional[Record]:
@@ -233,8 +469,7 @@ class Store:
         return self.con.execute("SELECT COUNT(*) AS c FROM memories").fetchone()["c"]
 
     def _valid_clause(self, at: Optional[float]) -> tuple[str, list]:
-        if at is None:
-            return "invalid_at IS NULL", []
+        at = clock(self.con) if at is None else at  # current = true now
         return "valid_from<=? AND (invalid_at IS NULL OR invalid_at>?)", [at, at]
 
     def vector_candidates(
@@ -294,29 +529,56 @@ class Store:
     def reembed(self, embedder) -> int:
         """Migrate the whole DB to a new embedder: re-encode every memory's vector
         and update the (model, dim) identity. Text/validity/history are untouched
-        (embeddings are an index artifact, not content — no supersede needed)."""
-        rows = self.con.execute("SELECT id, text FROM memories ORDER BY ts").fetchall()
-        texts = [r["text"] for r in rows]
-        vecs = embedder.embed(texts) if texts else []
-        if not embedder.dim:  # lazy-dim backends (e.g. Ollama) on an empty DB
-            embedder.embed(["memtree identity probe"])
+        (embeddings are an index artifact, not content — no supersede needed).
+
+        Never onto a stub that merely stands in for a missing backend: that would
+        downgrade the store because of an install problem, and MCP exposes this."""
+        missing = getattr(embedder, "fallback_for", None)
+        if missing:
+            raise MemTreeError(
+                f"refusing to re-embed onto the offline stub: {missing!r} is unavailable and "
+                "the stub is only standing in for it. Install that backend, or set "
+                "MEMTREE_EMBED=stub to choose the stub on purpose"
+            )
+        vecs: dict[str, list[float]] = {}  # memory id -> its new vector
+        while True:
+            # Running the model is slow, so it happens unlocked; go round again for
+            # whatever other processes added in the meantime.
+            todo = self._texts_except(vecs)
+            if todo:
+                new = embedder.embed(list(todo.values()))
+                vecs = {**vecs, **dict(zip(todo, new, strict=True))}
+                continue
+            if not embedder.dim:  # lazy-dim backends (e.g. Ollama) on an empty DB
+                embedder.embed(["memtree identity probe"])
+            with immediate(self.con):
+                if self._texts_except(vecs):
+                    continue  # one slipped in before the lock: embed it, then try again
+                self._write_vectors(vecs, embedder.model, embedder.dim)
+            return len(vecs)
+
+    def _texts_except(self, done: dict[str, list[float]]) -> dict[str, str]:
+        rows = self.con.execute("SELECT id, text FROM memories ORDER BY ts")
+        return {r["id"]: r["text"] for r in rows if r["id"] not in done}
+
+    def _write_vectors(self, vecs: dict[str, list[float]], model: str, dim: int) -> None:
+        """Caller owns the transaction. All-or-nothing: a half-migrated db would mix
+        two vector spaces while still claiming one (model, dim) identity."""
         now = time.time()
-        for r, v in zip(rows, vecs):
+        for mid, vec in vecs.items():
             self.con.execute(
                 "UPDATE memories SET embedding=?, model=?, dim=? WHERE id=?",
-                (_encode(v), embedder.model, embedder.dim, r["id"]),
+                (_encode(vec), model, dim, mid),
             )
             self.con.execute(
                 "INSERT INTO history(id,mid,event,old_text,new_text,ts) VALUES(?,?,?,?,?,?)",
-                (uuid.uuid4().hex, r["id"], "reembed", None, None, now),
+                (uuid.uuid4().hex, mid, "reembed", None, None, now),
             )
         self.con.execute(
             "INSERT INTO meta(key,value) VALUES('embedder',?) "
             "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-            (f"{embedder.model}:{embedder.dim}",),
+            (f"{model}:{dim}",),
         )
-        self.con.commit()
-        return len(rows)
 
     def embedder_identity(self) -> Optional[str]:
         row = self.con.execute("SELECT value FROM meta WHERE key='embedder'").fetchone()
@@ -332,3 +594,9 @@ class Store:
 
     def close(self) -> None:
         self.con.close()
+
+    def __enter__(self) -> "Store":
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()

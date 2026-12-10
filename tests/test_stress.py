@@ -115,7 +115,9 @@ def test_concurrent_add_and_search():
         finally:
             mt.close()
 
-    threads = [threading.Thread(target=writer)] + [threading.Thread(target=reader) for _ in range(4)]
+    threads = [threading.Thread(target=writer)] + [
+        threading.Thread(target=reader) for _ in range(4)
+    ]
     t0 = time.perf_counter()
     for t in threads:
         t.start()
@@ -379,7 +381,9 @@ def test_declared_dim_lying_about_vector_length():
         s.add("y", embedding=[0.1, 0.2], model="m", dim=3)
     # a lying blob already on disk must be skipped on read, not crash search
     mid = s.add("z", embedding=[0.1, 0.2, 0.3], model="m", dim=3)
-    s.con.execute("UPDATE memories SET embedding=? WHERE id=?", (array("f", [0.1, 0.2]).tobytes(), mid))
+    s.con.execute(
+        "UPDATE memories SET embedding=? WHERE id=?", (array("f", [0.1, 0.2]).tobytes(), mid)
+    )
     s.con.commit()
     vc = s.vector_candidates([0.1, 0.2, 0.3], k=5)
     s.close()
@@ -532,7 +536,9 @@ def test_sqlite_vec_absent_exact_cosine_still_works():
     s, emb = Store("novec"), StubEmbedder()
     v = emb.embed(["python is great"])[0]
     s.add("python is great", embedding=v, model=emb.model, dim=emb.dim)
-    s.add("unrelated cats", embedding=emb.embed(["unrelated cats"])[0], model=emb.model, dim=emb.dim)
+    s.add(
+        "unrelated cats", embedding=emb.embed(["unrelated cats"])[0], model=emb.model, dim=emb.dim
+    )
     res = retrieve_search(s, emb, "python", k=2, threshold=0.0)
     s.close()
     assert not res.refused
@@ -605,7 +611,7 @@ def test_toon_survives_unicode_pipes_newlines_empty_source():
     s = to_toon(recs)
     assert " | " in s
     assert "\n" in s
-    assert "line1 line2 / piped" in s
+    assert '"line1\\nline2 | piped 東京"' in s  # quoted, so it reads back verbatim
     json_s = to_json(recs)
     assert "\\n" in json_s or "line1" in json_s
 

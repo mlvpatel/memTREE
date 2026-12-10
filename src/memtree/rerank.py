@@ -1,11 +1,12 @@
-"""Cross-encoder reranker (accuracy-max). Default = StubReranker (offline,
-deterministic token-overlap proxy). Real = bge-reranker-v2-m3 via FlagEmbedding
-(optional extra `flag`). Reranker signature: (query, records) -> reordered records."""
+"""Cross-encoder reranker (accuracy-max) = bge-reranker-v2-m3 via FlagEmbedding
+(optional extra `flag`). StubReranker (offline token-overlap proxy) runs only when
+MEMTREE_RERANK=stub asks for it. Signature: (query, records) -> reordered records."""
 
 from __future__ import annotations
 
 import re
-from typing import List
+import sys
+from typing import List, Optional
 
 from .embed import prepare_local_hf
 from .store import Record
@@ -48,8 +49,6 @@ class FlagReranker:  # pragma: no cover - heavy/optional
         except Exception as e:  # noqa: BLE001
             # A reranker failure must never break retrieval — degrade to the fused
             # order (records already arrive ranked) rather than crashing the search.
-            import sys
-
             print(f"memTREE: reranker unavailable ({e}); using fused order.", file=sys.stderr)
             return records
         if not isinstance(scores, list):
@@ -58,8 +57,15 @@ class FlagReranker:  # pragma: no cover - heavy/optional
         return [r for r, _ in ranked]
 
 
-def get_reranker():
+def get_reranker() -> Optional[FlagReranker]:
+    """The cross-encoder, or None when it can't load: results then keep the fused
+    order. The keyword stub never stands in — it can push the best match out."""
     try:
         return FlagReranker()
-    except Exception:
-        return StubReranker()
+    except Exception as e:  # noqa: BLE001
+        print(
+            f"memTREE: reranker {FlagReranker.name!r} unavailable ({e}); results keep "
+            "the fused order. Install with `uv sync --extra flag`.",
+            file=sys.stderr,
+        )
+        return None

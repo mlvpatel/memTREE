@@ -9,7 +9,7 @@ Legend for **Enforced by**: `T:` pytest · `H:` hook · `mypy` · `CI:` pipeline
 ## A. Isolation & scoping
 | # | Invariant | Enforced by |
 |---|-----------|-------------|
-| I1 | Every public op takes an **explicit `project`**; no implicit/default project. | `code` API signatures · CLI `required=True` · `T:test_api_requires_project` |
+| I1 | Every public op is bound to **exactly one project**. The Python API and CLI take it explicitly, with no default. The MCP server is bound by its **host**: `MEMTREE_PROJECT`, else the launch folder (its name + a hash of its full path, so same-named folders never share a store). A tool call naming another project is refused. | `code` API signatures · CLI `required=True` · `host_project` · `T:test_api_requires_project` · `T:test_same_named_folders_do_not_share_a_store` · `T:test_folder_binding_never_hides_an_older_store` · `T:test_server_stays_on_the_store_it_started_with` · `T:test_server_is_pinned_once_a_refused_folder_is_settled` · `T:test_model_cannot_open_another_project` |
 | I2 | Isolation is **physical**: one `<project>.db` file (one Docker volume) per project. Never a shared collection with tag-filters. | `code` `project.py` path derivation · `T:test_isolation` |
 | I3 | Project names are validated (`^[a-z0-9][a-z0-9._-]{0,63}$`); `/` and `..` rejected **before** any file access. | `code` `validate_project` · `T:test_project_name` |
 | I4 | A query on project A returns **0 rows** written under project B. | `code` per-project conn · `T:test_isolation` |
@@ -21,21 +21,21 @@ Legend for **Enforced by**: `T:` pytest · `H:` hook · `mypy` · `CI:` pipeline
 | P2 | **No telemetry, ever** — no analytics, phone-home, or usage beacons. | `CI:` import-grep · no telemetry deps |
 | P3 | Dependencies are **permissive-license only** (MIT/BSD/Apache-2.0/PSF/ISC). Optional extras (torch/NVIDIA) are not P3-clean and are not required for core CI. | `CI:` `pip-licenses` allowlist (core) |
 | P4 | Warn **and refuse** unless allowlisted before any memory leaves the machine (external LLM/embedder). Allowlisted hosts still warn. | `code` `assert_endpoint_allowed` |
-| P5 | **Never persist secrets** (API keys, tokens, private keys). Names/emails are **not** redacted — they are legitimate memory. | `H:block-sensitive-writes.sh` + runtime redactor in `add()` / `set_fact` / search |
+| P5 | **Never persist secrets** (API keys, tokens, private keys). Names/emails are **not** redacted — they are legitimate memory. A fact is redacted **as a whole**: its parts can each look harmless. | `H:block-sensitive-writes.sh` + runtime redactor in `add()` / `set_fact` / search · `T:test_a_secret_split_across_a_fact_is_redacted` |
 
 ## C. Temporal integrity
 | # | Invariant | Enforced by |
 |---|-----------|-------------|
-| T1 | **Supersede, don't overwrite**: a contradiction invalidates the old fact and adds the new — keep both. | `code` `kg.set_fact` · `T:test_kg` supersede |
-| T2 | **No hard DELETE** in write paths — only set `invalid_at`. | `code` no `DELETE` in `store.py` · `T:test_no_delete` |
+| T1 | **Supersede, don't overwrite**: a contradiction invalidates the old fact and adds the new — keep both. A fact and the memory that states it are written, retired and forgotten **together**, so `search` and `recall` never disagree about what is current. | `code` `kg.set_fact` · `consolidate.record_fact` · `T:test_kg` supersede · `T:test_a_fact_is_found_by_search` · `T:test_a_corrected_fact_is_no_longer_found` · `T:test_forgetting_the_memory_forgets_the_fact` · `T:test_a_correction_ends_a_value_that_was_due_to_end_later` · `T:test_a_forgotten_fact_still_bounds_history` · `T:test_the_forget_hint_can_be_followed` · `T:test_a_value_a_forgotten_future_value_ended_is_set_again_by_hand` · `T:test_restating_a_value_due_to_end_later` |
+| T2 | **No hard DELETE** in write paths — only set `invalid_at`. **One exception:** the audited `purge` admin path, for content that must not survive (a secret the redactor missed). It removes every copy — row, FTS entry (plus `optimize`, or the tokens stay in the index), `history` bodies, **the facts it states**, and other memories with the same text or stating the same fact — clears citations of it, keeps content-free `sha256` tombstones in `history`, then checkpoints, VACUUMs and checkpoints again (in WAL mode the rebuilt db lands in the WAL first). CLI-only with `--yes`; **never an MCP tool**, so a prompt-injected model cannot destroy memory. | `code` `DELETE` only inside `store.purge` · `T:test_no_delete_outside_the_purge_path` · `T:tests/test_purge.py` |
 | T3 | Every mutation — memories **and** KG edges — is **audited** in `history`. | `code` store+kg history writes · `T:test_kg_mutations_audited` |
-| T4 | **As-of queries** supported: retrieval can filter to facts valid at time *T*. | `code` `valid_from`/`invalid_at` filter · `T:test_kg` timeline |
+| T4 | **As-of queries** supported: retrieval can filter to facts valid at time *T*. A read without *T* is as of **now**: "current" means true now, so a fact due to end later is current and one dated ahead is not yet. | `code` `valid_from`/`invalid_at` filter, `store._valid_clause` · `kg.query` · `T:test_kg` timeline · `T:test_current_means_true_now` · `T:test_a_clock_stepped_back_does_not_undo_the_present` |
 
 ## D. Retrieval & anti-hallucination
 | # | Invariant | Enforced by |
 |---|-----------|-------------|
 | R1 | Retrieval **works with zero LLM**; the LLM is optional (reconcile/rerank only). | `code` `retrieve.py` imports no `llm` · `T:test_retrieve_no_llm` |
-| R2 | Retrieval **never generates** — it returns stored records **verbatim**. | `code` pipeline returns `Record`s, no synthesis |
+| R2 | Retrieval **never generates** — it returns stored records **verbatim**. | `code` pipeline returns `Record`s, no synthesis · `serialize._esc` quotes a cell, never rewrites it · `T:test_toon_returns_text_and_source_verbatim` |
 | R3 | **Grounding threshold → refusal**: nothing clears threshold ⇒ explicit `(no memory)` refusal, never a guess. | `code` `retrieve.search` · `T:test_retrieve` refusal |
 | R4 | Results carry **provenance** (id, source, valid_from) as citations. | `code` `serialize` fields · `T:test_rerank_serialize` |
 | R5 | Retrieval is **deterministic**: fixed embedding ⇒ stable ranking/order. | `code` stable sort keys · `T:test_retrieve` determinism |
@@ -43,8 +43,8 @@ Legend for **Enforced by**: `T:` pytest · `H:` hook · `mypy` · `CI:` pipeline
 ## E. Storage & schema
 | # | Invariant | Enforced by |
 |---|-----------|-------------|
-| S1 | **One `(model, dim)` per DB**; a mismatched embedder is rejected. | `code` `ensure_identity` · `T:test_store` dim mismatch |
-| S2 | **All SQL parameterized** — no string-interpolated values. | `T:test_sql_parameterized` + review |
+| S1 | **One `(model, dim)` per DB**; a mismatched embedder is rejected on **reads and writes** (a search must never answer "(no memory)" because the model changed). `reembed` never targets a stub standing in for a missing backend. | `code` `ensure_identity` · `check_identity` · `T:test_store` dim mismatch · `T:test_search_refuses_a_different_embedder` · `T:test_reembed_refuses_a_fallback_stub` · `T:test_memory_added_during_reembed_is_migrated_too` |
+| S2 | **All SQL parameterized** — no string-interpolated values. | `T:test_sql_never_interpolates_source` + review |
 | S3 | Embeddings stored as **float32 BLOB** with explicit `dim`; decode is exact round-trip. | `code` `_encode/_decode` · `T:test_store` |
 | S4 | Schema is **versioned** (`meta.schema_version`); migrations are additive-only; newer/older without a step is refused. | `code` `SCHEMA_VERSION` · `apply_schema` · `T:test_schema_refuses_newer` |
 
