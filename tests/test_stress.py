@@ -11,6 +11,7 @@ from __future__ import annotations
 import importlib
 import shutil
 import sqlite3
+import sys
 import threading
 import time
 from array import array
@@ -546,7 +547,14 @@ def test_sqlite_vec_absent_exact_cosine_still_works():
     assert "python" in res.records[0].text
 
 
+def _hide_flag_backend(monkeypatch):
+    """Make bge-m3 missing whether or not the `flag` extra is installed."""
+    for backend in ("torch", "FlagEmbedding"):
+        monkeypatch.setitem(sys.modules, backend, None)  # importing it now fails
+
+
 def test_missing_heavy_embedder_falls_back_to_stub(monkeypatch, capsys):
+    _hide_flag_backend(monkeypatch)
     monkeypatch.setenv("MEMTREE_EMBED", "bge-m3")
     monkeypatch.delenv("MEMTREE_STRICT_EMBED", raising=False)
     e = get_embedder("bge-m3")
@@ -556,6 +564,7 @@ def test_missing_heavy_embedder_falls_back_to_stub(monkeypatch, capsys):
 
 
 def test_strict_embed_hard_fails(monkeypatch):
+    _hide_flag_backend(monkeypatch)
     monkeypatch.setenv("MEMTREE_STRICT_EMBED", "1")
     with pytest.raises(MemTreeError):
         get_embedder("bge-m3")
