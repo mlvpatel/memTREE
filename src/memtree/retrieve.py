@@ -19,7 +19,7 @@ from .lexical import get_bm25_params, normalize_bm25
 from .redact import redact
 from .schema import clock
 from .store import Record, Store
-from .validate import validate_at
+from .validate import check_size, validate_at
 
 # reranker: (query, records) -> reordered records
 Reranker = Callable[[str, list[Record]], list[Record]]
@@ -49,6 +49,7 @@ def search(
 ) -> RetrievalResult:
     if k <= 0:
         raise MemTreeError(f"k must be a positive integer, got {k}")
+    check_size(query, what="a query", hint="shorten it")  # else it only costs time
     at = validate_at(at)  # a NaN/inf as-of filter would silently match nothing
     at = clock(store.con) if at is None else at  # current = true now, read once
     if threshold is None:

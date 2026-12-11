@@ -6,12 +6,14 @@ a bad value reach SQL, where it becomes a frozen timeline or a raw sqlite error.
 from __future__ import annotations
 
 import math
+import unicodedata
 from typing import Any, Optional
 
 from .errors import MemTreeError, TimestampError
 
-# A memory is a note, not a document: bge-m3 reads at most 8,192 tokens (about 32k
-# characters), so text past that could only ever be found by keyword.
+# A memory is a note, not a document. bge-m3 as called here embeds the first 512
+# tokens (about 2k characters) and keyword search sees the rest; this caps what one
+# memory, fact or query may hold, so one call cannot store or scan megabytes.
 MAX_TEXT_CHARS = 32_768
 
 # Epoch SECONDS. 0 = 1970-01-01; MAX = 9999-12-31T23:59:59Z. A millisecond epoch
@@ -47,16 +49,26 @@ def validate_at(value: Any, *, field: str = "at") -> Optional[float]:
     return at
 
 
-def validate_text(value: Any) -> str:
-    """Return `value` if it can be a memory: text with something in it, at most
-    MAX_TEXT_CHARS long. Stored as given; only checked."""
+def validate_text(value: Any, *, what: str = "a memory's text") -> str:
+    """Return `value` if it is a string with something visible in it (a letter, digit,
+    mark of punctuation or symbol: NUL, zero-width and combining-only text is not) that
+    can be stored as UTF-8. Never trimmed: what is stored is what was given, masked."""
     if not isinstance(value, str):
-        raise MemTreeError(f"a memory's text must be a string, got {type(value).__name__}")
-    if not value.strip():
-        raise MemTreeError("a memory's text is empty: there is nothing to remember")
-    if len(value) > MAX_TEXT_CHARS:
-        raise MemTreeError(
-            f"a memory's text is {len(value):,} characters, over the {MAX_TEXT_CHARS:,} "
-            "limit: split it into several memories"
-        )
+        raise MemTreeError(f"{what} must be a string, got {type(value).__name__}")
+    if not any(unicodedata.category(c)[0] in "LNPS" for c in value):
+        raise MemTreeError(f"{what} has nothing visible in it")
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        raise MemTreeError(f"{what} is not valid Unicode (it has a lone surrogate)") from None
     return value
+
+
+def check_size(text: str, *, what: str = "a memory's text", hint: str = "split it") -> str:
+    """Refuse `text` over MAX_TEXT_CHARS. Check it once secrets are masked: that is
+    what is stored, and a note refused before masking could be split through a key."""
+    if len(text) > MAX_TEXT_CHARS:
+        raise MemTreeError(
+            f"{what} is {len(text):,} characters, over the {MAX_TEXT_CHARS:,} limit: {hint}"
+        )
+    return text

@@ -52,3 +52,17 @@ def test_a_repeat_is_kept_when_the_first_does_not_cover_it():
         (note,) = mt.add("api runs_on Fly", tier="semantic")
         assert mt.forget(note)  # forgetting the note leaves the fact
         assert [f["object"] for f in mt.recall_facts(subject="api")] == ["Fly"]
+
+
+def test_a_repeat_with_other_entities_is_kept():
+    with MemTree("dedupe_entities") as mt:
+        (first,) = mt.add("met the design team")
+        assert mt.add("met the design team", entities=["alice"]) != [first]
+
+
+def test_a_repeat_returns_the_earliest_copy():
+    """ "First copy" was whichever row SQLite read first."""
+    with MemTree("dedupe_earliest") as mt:
+        mt.add("standup moved to 10:00", at=2000.0)
+        (early,) = mt.add("standup moved to 10:00", at=1000.0)
+        assert mt.add("standup moved to 10:00") == [early]

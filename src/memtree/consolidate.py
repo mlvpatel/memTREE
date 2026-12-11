@@ -19,7 +19,7 @@ from .kg import KnowledgeGraph
 from .redact import scrub_fact
 from .schema import clock, immediate, tick
 from .store import Store
-from .validate import validate_at
+from .validate import MAX_TEXT_CHARS, validate_at
 
 # llm(system, user) -> str (expected JSON)
 LLM = Callable[[str, str], str]
@@ -161,7 +161,12 @@ def _as_facts(answer: object) -> Optional[list[dict]]:
     items = answer if isinstance(answer, list) else [answer]
     facts = [f for f in items if isinstance(f, dict)]
     complete = [f for f in facts if all(_triple(f))]
-    return facts if complete and len(facts) == len(items) else None
+    # Only some providers cap a reply: a fact too big to store is not one clear answer.
+    fits = all(
+        len(" ".join(_triple(f))) <= MAX_TEXT_CHARS and len(_word(f.get("text"))) <= MAX_TEXT_CHARS
+        for f in facts
+    )
+    return facts if complete and fits and len(facts) == len(items) else None
 
 
 def _triple(f: dict) -> tuple[str, str, str]:
