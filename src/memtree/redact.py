@@ -10,12 +10,16 @@ import sys
 from typing import Optional
 
 _PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+    # A key split across two notes leaves a half with no END and one with no BEGIN:
+    # the first is masked to the end of the text, the second from its start.
     (
         "private_key",
         re.compile(
-            r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", re.DOTALL
+            r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)",
+            re.DOTALL,
         ),
     ),
+    ("private_key", re.compile(r"\A.*-----END [A-Z ]*PRIVATE KEY-----", re.DOTALL)),
     ("api_key", re.compile(r"\bsk-(?:ant-)?[A-Za-z0-9_\-]{16,}\b")),
     ("stripe_key", re.compile(r"\bsk_(?:live|test)_[A-Za-z0-9]{8,}\b")),
     ("google_key", re.compile(r"\bAIza[0-9A-Za-z_\-]{35}\b")),

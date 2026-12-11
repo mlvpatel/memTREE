@@ -8,12 +8,14 @@ later write is rejected as out-of-order, permanently freezing that
 IntegrityError instead of a memTREE error.
 """
 
+import json
 import math
 import time
 
 import pytest
 
 from memtree.cli import main
+from memtree.consolidate import consolidate
 from memtree.core import MemTree
 from memtree.errors import MemTreeError
 from memtree.mcp_server import handle
@@ -133,3 +135,74 @@ def test_text_at_the_limit_is_kept():
     with MemTree("max_text") as mt:
         (mid,) = mt.add("x" * MAX_TEXT_CHARS)
         assert len(mt.get(mid).text) == MAX_TEXT_CHARS
+
+
+def test_a_note_that_fits_once_its_key_is_masked_is_kept_whole():
+    """The size was checked before redaction: refused, and split as the error advised, a
+    key cut in two was stored in the clear. Stored size is what counts."""
+    key = "-----BEGIN RSA PRIVATE KEY-----\n" + "A" * 3300 + "\n-----END RSA PRIVATE KEY-----"
+    note = "x" * (MAX_TEXT_CHARS - 1000) + "\n" + key
+    with MemTree("fits_masked") as mt:
+        (mid,) = mt.add(note)
+        stored = mt.get(mid).text
+        assert "[REDACTED]" in stored and "AAAA" not in stored
+
+
+def test_stored_text_never_exceeds_the_limit():
+    """A mask is longer than what it hides, so redaction could store more than the limit."""
+    with MemTree("grows") as mt, pytest.raises(MemTreeError):
+        mt.add("pwd=abcd " * (MAX_TEXT_CHARS // 9))
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["\x00", "​​", "﻿", "́́", " 　\n"],
+    ids=["nul", "zero width", "bom", "combining", "wide space"],
+)
+def test_text_with_nothing_visible_is_refused(text):
+    with MemTree("invisible") as mt, pytest.raises(MemTreeError):
+        mt.add(text)
+
+
+def test_text_that_is_not_valid_unicode_is_refused():
+    """A lone surrogate (invalid UTF-8 on the command line) raised UnicodeEncodeError."""
+    with MemTree("surrogate") as mt, pytest.raises(MemTreeError):
+        mt.add("note \ud800")
+    assert main(["add", "--project", "surrogate", "note \udcff"]) == 1
+
+
+@pytest.mark.parametrize(
+    "fact",
+    [("", "", ""), ("api", " ", "Fly"), ("doc", "body", "y" * (MAX_TEXT_CHARS + 1))],
+    ids=["empty", "blank predicate", "too long"],
+)
+def test_a_fact_is_checked_like_a_note(monkeypatch, fact):
+    """set_fact, MCP memory_fact and CLI fact stored blank and unbounded facts."""
+    with MemTree("bad_fact") as mt, pytest.raises(MemTreeError):
+        mt.set_fact(*fact)
+    monkeypatch.setenv("MEMTREE_PROJECT", "bad_fact")
+    args = dict(zip(("subject", "predicate", "object"), fact))
+    call = {"name": "memory_fact", "arguments": args}
+    r = handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": call})
+    assert r["result"]["isError"] and len(r["result"]["content"][0]["text"]) < 300
+    flags = ["--subject", fact[0], "--predicate", fact[1], "--object", fact[2]]
+    assert main(["fact", "--project", "bad_fact", *flags]) == 1
+    with MemTree("bad_fact") as mt:
+        assert mt.stats()["total"] == 0
+
+
+def test_a_query_over_the_limit_is_refused():
+    """An 889k-character query took 8 s to refuse nothing."""
+    with MemTree("long_query") as mt, pytest.raises(MemTreeError):
+        mt.search("q " * MAX_TEXT_CHARS)
+
+
+def test_an_oversized_fact_from_the_llm_keeps_the_note():
+    """Only one provider caps the reply, so an extracted fact had no size limit; a reply
+    that cannot be used keeps the note as written (decision 14)."""
+    huge = json.dumps([{"subject": "api", "predicate": "notes", "object": "y" * MAX_TEXT_CHARS}])
+    with MemTree("llm_huge") as mt:
+        ids = consolidate(
+            mt.store, mt.embedder, mt.kg, "the api moved", infer=True, llm=lambda system, user: huge
+        )
+        assert [mt.get(i).text for i in ids] == ["the api moved"]

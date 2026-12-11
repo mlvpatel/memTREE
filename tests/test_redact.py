@@ -8,6 +8,9 @@ PII is deliberately NOT redacted — names, emails and places are legitimate
 memory content — so the false-positive cases below matter as much as the hits.
 """
 
+import random
+import string
+
 import pytest
 
 from memtree.redact import redact
@@ -62,3 +65,23 @@ def test_key_name_survives_so_the_memory_still_makes_sense():
     clean, found = redact("set GITHUB_TOKEN=ghp_AbCdEfGhIjKlMnOpQrStUvWxYz0123456789 in CI")
     assert "GITHUB_TOKEN" in clean and "ghp_AbCdEfGhIjKlMnOpQrStUvWxYz0123456789" not in clean
     assert found
+
+
+def _private_key() -> tuple[str, list[str]]:
+    rng = random.Random(7)  # an invented key: 40 base64 lines
+    abc = string.ascii_letters + string.digits + "+/"
+    lines = ["".join(rng.choice(abc) for _ in range(64)) for _ in range(40)]
+    body = "\n".join(lines)
+    return f"-----BEGIN RSA PRIVATE KEY-----\n{body}\n-----END RSA PRIVATE KEY-----", lines
+
+
+@pytest.mark.parametrize("cut", [40, 1000, 1700, 2600])
+def test_each_half_of_a_split_private_key_is_redacted(cut):
+    """Only a whole BEGIN...END block was matched, so a key split across two notes (as
+    the size limit's "split it" advice can do) was stored in the clear."""
+    pem, lines = _private_key()
+    first, _ = redact(f"note one {pem[:cut]}")
+    second, _ = redact(f"{pem[cut:]} note two")
+    for half in (first, second):
+        assert not any(line[8:56] in half for line in lines)
+    assert first.startswith("note one ") and second.endswith(" note two")

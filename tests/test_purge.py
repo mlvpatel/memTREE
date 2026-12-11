@@ -160,9 +160,10 @@ def test_purge_erases_every_copy_of_the_same_fact():
 
 def test_purge_erases_identical_notes():
     with MemTree("purge_same") as mt:
-        (first,) = mt.add(f"deploy key {SECRET}")
-        mt.add(f"deploy key {SECRET}")
+        (first,) = mt.add(f"deploy key {SECRET}", source="chat")
+        mt.add(f"deploy key {SECRET}", source="wiki")  # another source: a second row
         mt.add("deploys go out on Fridays")
+        assert mt.stats()["total"] == 3
         mt.purge(first)
         assert not _in_file(mt, SECRET)
         assert mt.stats()["total"] == 1

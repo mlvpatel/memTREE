@@ -248,10 +248,11 @@ class Store:
         ts: Optional[float] = None,
     ) -> str:
         """Store one memory. With `invalid_at` it is history from the start: only an
-        as-of read finds it. A repeat that adds nothing returns the first copy's id: the
-        same text, tier and source, already true from no later and with no end, and not
-        a fact's memory (forgetting the note would end the fact). Copies would crowd
-        every other match out of a search."""
+        as-of read finds it. A repeat that adds nothing returns the earliest copy's id:
+        the same text, tier, source and entities, a vector if it has one, already true
+        from no later and with no end, and not a fact's memory (forgetting the note would
+        end the fact). Copies would crowd every other match out of a search. The id is
+        then shared: forgetting it forgets the note for everyone who saved it."""
         # Validate BEFORE taking any lock: a bad value never reaches SQL, and a
         # refusal cannot leave a transaction open.
         valid_from = validate_at(valid_from, field="valid_from")
@@ -261,11 +262,15 @@ class Store:
         with immediate(self.con):
             if invalid_at is None:
                 start = clock(self.con) if valid_from is None else valid_from
+                # ponytail: compares text across the tier's rows under the write lock
+                # (~46 ms an add at 50k rows); index a hash of the text if adds slow down.
                 same = self.con.execute(
                     "SELECT id FROM memories m WHERE text=? AND tier=? AND source IS ?"
+                    " AND entities=? AND (embedding IS NULL)=?"
                     " AND valid_from <= ? AND invalid_at IS NULL"
-                    " AND NOT EXISTS (SELECT 1 FROM edges WHERE source_id=m.id) LIMIT 1",
-                    (text, tier, source, start),
+                    " AND NOT EXISTS (SELECT 1 FROM edges WHERE source_id=m.id)"
+                    " ORDER BY valid_from, rowid LIMIT 1",
+                    (text, tier, source, json.dumps(entities or []), embedding is None, start),
                 ).fetchone()
                 if same is not None:
                     return str(same["id"])

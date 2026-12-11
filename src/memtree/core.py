@@ -18,7 +18,7 @@ from .retrieve import RetrievalResult, search
 from .schema import clock
 from .serialize import serialize
 from .store import TIERS, Record, Store
-from .validate import validate_text
+from .validate import check_size, validate_text
 
 
 _CONFIGURED = object()  # "use the configured reranker"; None means none
@@ -49,6 +49,7 @@ class MemTree:
         if tier not in TIERS:
             raise MemTreeError(f"invalid tier {tier!r}; expected one of {TIERS}")
         text, secrets = redact(text)  # P5: scrub credentials before persist AND before any LLM
+        check_size(text, hint="split it into several memories")
         if secrets:
             print(f"memTREE: redacted {len(secrets)} secret(s) before storing", file=sys.stderr)
         source = scrub_warn(source, label="source")
@@ -139,7 +140,10 @@ class MemTree:
     ) -> None:
         """Assert subject-predicate-object, superseding any prior value (keep both).
         `recall_facts` and `search` both see the new value and stop seeing the old."""
+        for part, name in zip((subject, predicate, obj), ("subject", "predicate", "object")):
+            validate_text(part, what=f"a fact's {name}")
         fact = scrub_fact(subject, predicate, obj)
+        check_size(" ".join(fact), what="a fact", hint="store long text as a note")
         if fact != (subject, predicate, obj):
             print("memTREE: redacted a secret in a fact before storing", file=sys.stderr)
         source = scrub_warn(source, label="source")
