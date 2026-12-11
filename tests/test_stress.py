@@ -33,6 +33,7 @@ from memtree.redact import redact
 from memtree.retrieve import search as retrieve_search
 from memtree.serialize import serialize, to_json, to_toon
 from memtree.store import Record, Store
+from memtree.validate import MAX_TEXT_CHARS
 
 
 def _rec(rid: str, text: str, source: str | None = None) -> Record:
@@ -443,7 +444,7 @@ def test_redact_does_not_eat_ordinary_pii_names():
 # Large payload / many facts
 # ---------------------------------------------------------------------------
 def test_large_text_payload_roundtrip():
-    blob = ("python " * 50) + ("x" * 80_000)
+    blob = ("python " * 50) + ("x" * (MAX_TEXT_CHARS - 350))  # at the limit
     mt = MemTree("huge_payload")
     t0 = time.perf_counter()
     (mid,) = mt.add(blob)

@@ -13,9 +13,12 @@ import time
 
 import pytest
 
+from memtree.cli import main
 from memtree.core import MemTree
 from memtree.errors import MemTreeError
+from memtree.mcp_server import handle
 from memtree.store import Store
+from memtree.validate import MAX_TEXT_CHARS
 
 MILLISECOND_EPOCH = 1789646316850.0  # time.time() * 1000 — the classic JS mistake
 BAD_TIMESTAMPS = [
@@ -98,3 +101,35 @@ def test_valid_timestamps_still_accepted():
         assert mt.stats()["total"] == 3  # the note, plus the memory each fact is stated by
     finally:
         mt.close()
+
+
+BAD_TEXT = {
+    "empty": "",
+    "whitespace": " \n\t ",
+    "too long": "x" * (MAX_TEXT_CHARS + 1),
+    "not text": 42,
+}
+
+
+@pytest.mark.parametrize("text", BAD_TEXT.values(), ids=BAD_TEXT.keys())
+def test_a_memory_needs_some_text_within_the_limit(monkeypatch, text):
+    """Empty, whitespace-only and unbounded text were all stored, on every surface."""
+    with MemTree("bad_text") as mt:
+        with pytest.raises(MemTreeError):
+            mt.add(text)
+        with pytest.raises(MemTreeError):
+            mt.reconcile(text)
+    monkeypatch.setenv("MEMTREE_PROJECT", "bad_text")
+    call = {"name": "memory_add", "arguments": {"text": text}}
+    r = handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": call})
+    assert r["result"]["isError"]
+    if isinstance(text, str):
+        assert main(["add", "--project", "bad_text", text]) == 1
+    with MemTree("bad_text") as mt:
+        assert mt.stats()["total"] == 0
+
+
+def test_text_at_the_limit_is_kept():
+    with MemTree("max_text") as mt:
+        (mid,) = mt.add("x" * MAX_TEXT_CHARS)
+        assert len(mt.get(mid).text) == MAX_TEXT_CHARS
