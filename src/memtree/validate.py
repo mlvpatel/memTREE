@@ -8,7 +8,11 @@ from __future__ import annotations
 import math
 from typing import Any, Optional
 
-from .errors import TimestampError
+from .errors import MemTreeError, TimestampError
+
+# A memory is a note, not a document: bge-m3 reads at most 8,192 tokens (about 32k
+# characters), so text past that could only ever be found by keyword.
+MAX_TEXT_CHARS = 32_768
 
 # Epoch SECONDS. 0 = 1970-01-01; MAX = 9999-12-31T23:59:59Z. A millisecond epoch
 # (~1.8e12 today) lands far above MAX — that is how the unit mistake is caught,
@@ -41,3 +45,18 @@ def validate_at(value: Any, *, field: str = "at") -> Optional[float]:
     if at < MIN_AT:
         raise TimestampError(f"{field}={at} predates the epoch (1970-01-01)")
     return at
+
+
+def validate_text(value: Any) -> str:
+    """Return `value` if it can be a memory: text with something in it, at most
+    MAX_TEXT_CHARS long. Stored as given; only checked."""
+    if not isinstance(value, str):
+        raise MemTreeError(f"a memory's text must be a string, got {type(value).__name__}")
+    if not value.strip():
+        raise MemTreeError("a memory's text is empty: there is nothing to remember")
+    if len(value) > MAX_TEXT_CHARS:
+        raise MemTreeError(
+            f"a memory's text is {len(value):,} characters, over the {MAX_TEXT_CHARS:,} "
+            "limit: split it into several memories"
+        )
+    return value

@@ -18,6 +18,7 @@ from .retrieve import RetrievalResult, search
 from .schema import clock
 from .serialize import serialize
 from .store import TIERS, Record, Store
+from .validate import validate_text
 
 
 _CONFIGURED = object()  # "use the configured reranker"; None means none
@@ -44,6 +45,7 @@ class MemTree:
         refused: Optional[list[str]] = None,
         stated: Optional[list[str]] = None,
     ) -> list[str]:
+        text = validate_text(text)
         if tier not in TIERS:
             raise MemTreeError(f"invalid tier {tier!r}; expected one of {TIERS}")
         text, secrets = redact(text)  # P5: scrub credentials before persist AND before any LLM
