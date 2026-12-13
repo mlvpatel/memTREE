@@ -23,3 +23,4 @@ Audit-gap upgrade (no release yet):
 - **P1** HuggingFace telemetry silenced (`HF_HUB_DISABLE_TELEMETRY=1`); `stats()` reports stub vs requested embedder. `MEMTREE_STRICT_EMBED=1` is the air-gap default.
 - **P2** Corrupt embedding BLOBs skipped; `k <= 0` rejected; schema_version compared on open; FlagReranker ties break on id.
 - **P2** sqlite-vec ANN / vec0 is **not in v0.1** (exact cosine over float32 BLOBs). GitHub CI for `mlvpatel/memTHREE`.
+- **P1** Dependencies refreshed to clear 110 Dependabot advisories in `uv.lock`. The `flag` extra now needs `FlagEmbedding>=1.4.2` and `transformers>=5.10` (was `<5`): every transformers 4.x release is affected, and FlagEmbedding 1.4.2 runs its reranker on transformers 5 with unchanged scores. `fastembed` moves to 0.9.1 so the `fast` extra can take Pillow 13.
