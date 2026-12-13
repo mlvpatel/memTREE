@@ -1,6 +1,6 @@
 [project]
 name = "memtree"
-version = "0.1.0"
+version = "0.2.0"
 description = "Local-first, per-project-isolated, cross-LLM long-term memory."
 requires-python = ">=3.12"
 # stdlib-first core (no runtime deps). Real backends are optional extras.

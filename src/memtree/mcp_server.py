@@ -282,7 +282,7 @@ def handle(req: object) -> Optional[dict]:
         result = {
             "protocolVersion": "2024-11-05",
             "capabilities": {"tools": {}},
-            "serverInfo": {"name": "memtree", "version": "0.1.0"},
+            "serverInfo": {"name": "memtree", "version": "0.2.0"},
         }
     elif method == "tools/list":
         result = _tools_list()
