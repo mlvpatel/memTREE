@@ -10,6 +10,7 @@ memory content — so the false-positive cases below matter as much as the hits.
 
 import random
 import string
+import time
 
 import pytest
 
@@ -75,7 +76,7 @@ def _private_key() -> tuple[str, list[str]]:
     return f"-----BEGIN RSA PRIVATE KEY-----\n{body}\n-----END RSA PRIVATE KEY-----", lines
 
 
-@pytest.mark.parametrize("cut", [40, 1000, 1700, 2600])
+@pytest.mark.parametrize("cut", [20, 31, 40, 1000, 1700, 2600, -10])  # in each line kind
 def test_each_half_of_a_split_private_key_is_redacted(cut):
     """Only a whole BEGIN...END block was matched, so a key split across two notes (as
     the size limit's "split it" advice can do) was stored in the clear."""
@@ -85,3 +86,42 @@ def test_each_half_of_a_split_private_key_is_redacted(cut):
     for half in (first, second):
         assert not any(line[8:56] in half for line in lines)
     assert first.startswith("note one ") and second.endswith(" note two")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Ops runbook: the key file must begin with -----BEGIN OPENSSH PRIVATE KEY----- "
+        "or ssh refuses it. Rotate every 90 days; owner is the platform team.",
+        "Check the file ends with -----END RSA PRIVATE KEY-----. Standup is at 10.",
+    ],
+    ids=["header", "footer"],
+)
+def test_a_mention_of_a_key_header_or_footer_is_kept(text):
+    """Masking a key's half to the end or from the start of the text erased notes that
+    only mention the header or footer. A key file puts each on its own line."""
+    assert redact(text) == (text, [])
+
+
+def test_a_pgp_private_key_is_redacted():
+    pem, lines = _private_key()
+    pgp = pem.replace("RSA PRIVATE KEY", "PGP PRIVATE KEY BLOCK")
+    clean, _ = redact(f"backup key:\n{pgp}\nkeep it offline")
+    assert not any(line[8:56] in clean for line in lines) and clean.endswith("keep it offline")
+
+
+@pytest.mark.parametrize("run", ["a-", "a.", "de-", "a:"])
+def test_redaction_stays_linear_on_separator_runs(run):
+    """A match could start after every hyphen or dot, so 40k characters of `a-a-a-`
+    took 16 s; the server waits for each call."""
+    started = time.perf_counter()
+    redact(run * (40_000 // len(run)))
+    assert time.perf_counter() - started < 1.0
+
+
+@pytest.mark.parametrize(
+    "text, secret",
+    [("--password=hunter22", "hunter22"), ("x-api-key: abcd1234efgh", "abcd1234efgh")],
+)
+def test_hyphenated_secret_names_are_still_redacted(text, secret):
+    assert secret not in redact(text)[0]
