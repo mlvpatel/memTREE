@@ -6,7 +6,7 @@ per project under `~/.memtree/`.
 ## 1. Install
 
 ```bash
-cd ~/.mahtools/memTREE          # example local path; clone is memTHREE, product is memTREE
+cd ~/.mahtools/memTREE          # example local path
 uv sync                 # core only (stub embedder — offline, keyword-ish)
 uv sync --extra flag    # accuracy-max: bge-m3 + bge-reranker-v2-m3 (real semantics)  ← recommended
 # alternatives:
@@ -130,10 +130,10 @@ local and are git-ignored on purpose — never push them.
 
 One-time:
 1. Add your SSH key to GitHub → https://github.com/settings/ssh/new (paste `~/.ssh/id_ed25519.pub`).
-2. The canonical remote is the **private** repo **memTHREE** (product/CLI name remains **memTREE**).
+2. The canonical remote is the **private** repo **memTREE**.
 3. Clone / push:
    ```bash
-   git clone git@github.com:mlvpatel/memTHREE.git ~/.mahtools/memTREE
+   git clone git@github.com:mlvpatel/memTREE.git ~/.mahtools/memTREE
    cd ~/.mahtools/memTREE
    git push -u origin main   # if you already have a local tree
    ```

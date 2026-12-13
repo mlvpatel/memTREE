@@ -48,7 +48,7 @@ memTREE borrows the best *permissively-licensed* parts of both (see [NOTICE](NOT
 ## Quickstart
 
 ```bash
-git clone git@github.com:mlvpatel/memTHREE.git ~/.mahtools/memTREE
+git clone git@github.com:mlvpatel/memTREE.git ~/.mahtools/memTREE
 cd ~/.mahtools/memTREE
 uv sync --extra flag          # bge-m3 + reranker (best quality, local). Or omit for the offline stub.
 
