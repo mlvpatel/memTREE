@@ -125,12 +125,12 @@ than a per-tool alias — every tool under `~/tools/` gets one symlink into `~/.
 
 ## 4. Use it anywhere (GitHub)
 
-The **code** goes to a private GitHub repo; your **memories** (`~/.memtree/*.db`) stay
+The **code** lives in a public GitHub repo; your **memories** (`~/.memtree/*.db`) stay
 local and are git-ignored on purpose — never push them.
 
 One-time:
 1. Add your SSH key to GitHub → https://github.com/settings/ssh/new (paste `~/.ssh/id_ed25519.pub`).
-2. The canonical remote is the **private** repo **memTREE**.
+2. The canonical remote is the public repo **mlvpatel/memTREE**.
 3. Clone / push:
    ```bash
    git clone git@github.com:mlvpatel/memTREE.git ~/.mahtools/memTREE
