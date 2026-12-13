@@ -10,6 +10,7 @@ memory content — so the false-positive cases below matter as much as the hits.
 
 import random
 import string
+import time
 
 import pytest
 
@@ -75,13 +76,133 @@ def _private_key() -> tuple[str, list[str]]:
     return f"-----BEGIN RSA PRIVATE KEY-----\n{body}\n-----END RSA PRIVATE KEY-----", lines
 
 
-@pytest.mark.parametrize("cut", [40, 1000, 1700, 2600])
-def test_each_half_of_a_split_private_key_is_redacted(cut):
-    """Only a whole BEGIN...END block was matched, so a key split across two notes (as
-    the size limit's "split it" advice can do) was stored in the clear."""
+KEY_FORMATS = {  # how a key's lines are joined where people paste or store it
+    "lf": lambda lines: "\n".join(lines),
+    "crlf": lambda lines: "\r\n".join(lines),
+    "cr": lambda lines: "\r".join(lines),
+    "spaces": lambda lines: " ".join(lines),
+    "json": lambda lines: '{"private_key": "' + "\\n".join(lines) + '\\n"}',
+    "env": lambda lines: 'KEY="' + "\\n".join(lines) + '"',
+    "python": lambda lines: '"' + '\\n"\n"'.join(lines) + '\\n"',
+    "quoted": lambda lines: "> " + "\n> ".join(lines),
+    "yaml": lambda lines: "key: |\n  " + "\n  ".join(lines),
+}
+
+
+@pytest.mark.parametrize("fmt", KEY_FORMATS)
+def test_no_cut_of_a_private_key_leaks_its_body(fmt):
+    """A key split across two notes (as the size limit's "split it" advice can do) was
+    stored in the clear; then only a key with real line breaks was caught, so one split
+    inside a JSON string, an .env value or a quote kept its body at almost every cut."""
+    rng = random.Random(11)  # an invented key: five full lines and a short last one
+    abc = string.ascii_letters + string.digits + "+/"
+    body = ["".join(rng.choice(abc) for _ in range(64)) for _ in range(5)] + ["AbC="]
+    key = KEY_FORMATS[fmt](
+        ["-----BEGIN RSA PRIVATE KEY-----", *body, "-----END RSA PRIVATE KEY-----"]
+    )
+    pieces = {line[i : i + 16] for line in body for i in range(len(line) - 15)}
+    for cut in range(len(key) + 1):
+        first, _ = redact(f"note one: {key[:cut]}")
+        second, _ = redact(f"{key[cut:]} note two")
+        for half in (first, second):
+            leaked = [half[i : i + 16] for i in range(len(half) - 15) if half[i : i + 16] in pieces]
+            assert not leaked, (cut, leaked[:1])
+        assert first.startswith("note one: ") and second.endswith(" note two")
+
+
+S = "hunter22secretX"
+H, P = "https" + "://", "postgres" + "://"
+MASKED = [  # secrets each redactor change must keep masking, whatever comes before them
+    f"db-password={S}",
+    f"my-app-token: {S}",
+    f"x-auth-token={S}",
+    f"--api-key={S}",
+    f"-pwd={S}",
+    f"foo--password={S}",
+    f'{{"db-password": "{S}"}}',
+    f"export DB_PASSWORD={S}",
+    f"Cookie: __Host-token={S}",
+    f"Set-Cookie: __Secure-session-token={S}; Path=/",
+    f"_db-password={S}",
+    f"x__db-password={S}",
+    f"$_db-token={S}",
+    f"__Host-api-key: {S}",
+    f"_auth-token: {S}",
+    f"__Secure-next-auth.session-token={S}",
+    f"git+{H}u:{S}@h",
+    f"see:{H}u:{S}@h",
+    f"({H}u:{S}@h)",
+    f".{H}u:{S}@h",
+    f"-{H}u:{S}@h",
+    f"_{H}u:{S}@h",
+    f"Done.{H}u:{S}@h",
+    f"1.{H}u:{S}@h",
+    f"+git+{H}oauth2:{S}@h/g/r.git",
+    f"-{P}admin:{S}@db/x",
+    f"+{P}admin:{S}@db/x",
+    f"PROD-{P}admin:{S}@db",
+    f"URL_{P}admin:{S}@db",
+    f"{H.upper()}u:{S}@h",
+]
+
+
+@pytest.mark.parametrize("text", MASKED)
+def test_a_secret_after_any_separator_is_redacted(text):
+    """Making two patterns linear stopped them matching after `_`, `-`, `+` or `.`: cookie
+    names like `__Host-token=` and diff lines adding a credentialed URL were stored."""
+    assert S not in redact(text)[0]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Ops runbook: the key file must begin with -----BEGIN OPENSSH PRIVATE KEY----- "
+        "or ssh refuses it. Rotate every 90 days; owner is the platform team.",
+        "Check the file ends with -----END RSA PRIVATE KEY-----. Standup is at 10.",
+    ],
+    ids=["header", "footer"],
+)
+def test_a_mention_of_a_key_header_or_footer_is_kept(text):
+    """Masking a key's half to the end or from the start of the text erased notes that
+    only mention the header or footer. A key file puts each on its own line."""
+    assert redact(text) == (text, [])
+
+
+def test_a_pgp_private_key_is_redacted():
     pem, lines = _private_key()
-    first, _ = redact(f"note one {pem[:cut]}")
-    second, _ = redact(f"{pem[cut:]} note two")
-    for half in (first, second):
-        assert not any(line[8:56] in half for line in lines)
-    assert first.startswith("note one ") and second.endswith(" note two")
+    pgp = pem.replace("RSA PRIVATE KEY", "PGP PRIVATE KEY BLOCK")
+    clean, _ = redact(f"backup key:\n{pgp}\nkeep it offline")
+    assert not any(line[8:56] in clean for line in lines) and clean.endswith("keep it offline")
+
+
+@pytest.mark.parametrize(
+    "run",
+    [
+        "a-",
+        "a.",
+        "de-",
+        "a:",
+        "pwd-",
+        "token_",
+        "eyJ-",
+        "-----BEGIN RSA PRIVATE KEY----- ",
+        "\\n",  # escaped line breaks, as in JSON
+        "\n",
+        " \n",
+    ],
+)
+def test_redaction_stays_linear_on_separator_runs(run):
+    """A match could start after every hyphen or dot, or rescan a run that repeats a
+    credential word or a key header: 160k characters took minutes, and the server
+    waits for each call."""
+    started = time.perf_counter()
+    redact(run * (160_000 // len(run)))
+    assert time.perf_counter() - started < 1.0
+
+
+@pytest.mark.parametrize(
+    "text, secret",
+    [("--password=hunter22", "hunter22"), ("x-api-key: abcd1234efgh", "abcd1234efgh")],
+)
+def test_hyphenated_secret_names_are_still_redacted(text, secret):
+    assert secret not in redact(text)[0]

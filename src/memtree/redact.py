@@ -9,17 +9,37 @@ import re
 import sys
 from typing import Optional
 
+_KEY_LABEL = r"[A-Z ]*PRIVATE KEY(?: BLOCK)?"  # RSA, EC, OPENSSH, ENCRYPTED, PGP ... BLOCK
+_BEGIN = rf"-----BEGIN {_KEY_LABEL}-----"
+_END = rf"-----END {_KEY_LABEL}-----"
+# Key body, and what sits between its lines where people paste or store a key: real or
+# escaped line breaks (JSON, .env, source code), spaces, quote marks, `>` (mail and
+# markdown quotes), and `+` or commas (string concatenation).
+_B64 = r"[A-Za-z0-9+/=]"
+_SEP_CHAR = r"[\s\"'>,+]"
+_SEP = rf"(?:\\[rn]|{_SEP_CHAR})"
+_BREAK = r"(?:\\[rn]|[\r\n])"
+# The first separator of a run: a run is tried once, not from each of its characters.
+_RUN_START = rf"(?<!{_SEP_CHAR})(?<!\\[rn])"
+
 _PATTERNS: list[tuple[str, re.Pattern[str]]] = [
-    # A key split across two notes leaves a half with no END and one with no BEGIN:
-    # the first is masked to the end of the text, the second from its start.
+    # A whole key. Each header looks only as far as the next one, so a run of headers
+    # with no footer stays linear.
+    ("private_key", re.compile(rf"{_BEGIN}(?:(?!-----BEGIN ).)*?{_END}", re.DOTALL)),
+    # A key split across two notes leaves a half with no END and one with no BEGIN,
+    # in whatever format it was pasted. A header followed by key body (16 base64
+    # characters past any separators, or a Proc-Type line) is masked to the end of the
+    # text; a footer after key body, or starting a line, is masked from the start. A
+    # header or footer only mentioned in prose is kept.
+    ("private_key", re.compile(rf"{_BEGIN}{_SEP}*+(?:Proc-Type:|{_B64}{{16}}).*", re.DOTALL)),
     (
         "private_key",
         re.compile(
-            r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)",
+            rf"\A.*(?:{_B64}{{16}}{_SEP}*+(?:{_B64}{{1,15}}{_SEP}*+)?"
+            rf"|{_RUN_START}(?={_SEP}*?{_BREAK}){_SEP}*+){_END}",
             re.DOTALL,
         ),
     ),
-    ("private_key", re.compile(r"\A.*-----END [A-Z ]*PRIVATE KEY-----", re.DOTALL)),
     ("api_key", re.compile(r"\bsk-(?:ant-)?[A-Za-z0-9_\-]{16,}\b")),
     ("stripe_key", re.compile(r"\bsk_(?:live|test)_[A-Za-z0-9]{8,}\b")),
     ("google_key", re.compile(r"\bAIza[0-9A-Za-z_\-]{35}\b")),
@@ -29,7 +49,11 @@ _PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("slack_token", re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b")),
     ("hf_token", re.compile(r"\bhf_[A-Za-z0-9]{20,}\b")),
     # header.payload.signature — a JWT carries its own credentials
-    ("jwt", re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}")),
+    # (starts only where a token starts: from inside `eyJ-eyJ-...` each start rescanned it)
+    (
+        "jwt",
+        re.compile(r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"),
+    ),
     ("bearer", re.compile(r"\b([Bb]earer)\s+[A-Za-z0-9._\-]{16,}")),
     ("basic_auth", re.compile(r"\b([Bb]asic)\s+[A-Za-z0-9+/=]{16,}")),
 ]
@@ -38,11 +62,15 @@ _PATTERNS: list[tuple[str, re.Pattern[str]]] = [
 # client_secret) — an underscore is a word character, so a plain \b missed every
 # one of those. The separator group tolerates a closing quote after the key so
 # JSON-style `"password": "…"` is caught too.
+_KV_WORD = r"(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?key|token|credentials?)"
 _KV = re.compile(
-    r"(?i)(?<![A-Za-z0-9_])"
-    r"((?:[A-Za-z0-9]+[_-])*"
-    r"(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?key|token|credentials?)"
-    r"(?:[_-][A-Za-z0-9]+)*)"
+    # The whole name (letters, digits, `_`, `-`), tried only where a name starts and
+    # taken possessively: no position inside `a-a-a-` or `pwd-pwd-` is tried twice
+    # (each used to rescan the rest of the run). A credential word must be one of its
+    # parts, wherever: `__Host-token`, `DB_PASSWORD`, `x-api-key`, `--password`.
+    r"(?i)(?<![A-Za-z0-9_-])"
+    rf"(?=[A-Za-z0-9_-]*?(?<![A-Za-z0-9]){_KV_WORD}(?![A-Za-z0-9]))"
+    r"([A-Za-z0-9_-]++)"
     r"([\"']?\s*[:=]\s*)(['\"]?)([^\s'\"]{4,})(\3)"
 )
 # "my password is hunter2" — prose, no separator. Requires an explicit is/was so
@@ -50,8 +78,10 @@ _KV = re.compile(
 _PROSE_SECRET = re.compile(
     r"(?i)\b(password|passphrase|api\s?key|secret|token)(\s+(?:is|was)\s+)(\S{6,})"
 )
-# scheme://user:password@host  ->  mask the password
-_URL_CRED = re.compile(r"\b([a-z][a-z0-9+.\-]*://[^:/\s]+:)([^@/\s]+)(@)")
+# scheme://user:password@host  ->  mask the password. A scheme may follow any character
+# but a letter or digit (`+git+https`, `-postgres` in a diff, `Done.https`, `URL_`), in
+# either case, and is at most 32 characters, so a run like `a.a.a.` stays linear.
+_URL_CRED = re.compile(r"(?<![A-Za-z0-9])([A-Za-z][A-Za-z0-9+.\-]{0,31}://[^:/\s]+:)([^@/\s]+)(@)")
 
 _MASK = "[REDACTED]"
 

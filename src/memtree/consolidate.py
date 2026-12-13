@@ -14,12 +14,12 @@ import sys
 from typing import Callable, Optional
 
 from .embed import Embedder
-from .errors import FactOrderError
+from .errors import FactOrderError, MemTreeError
 from .kg import KnowledgeGraph
-from .redact import scrub_fact
+from .redact import redact, scrub_fact
 from .schema import clock, immediate, tick
 from .store import Store
-from .validate import MAX_TEXT_CHARS, validate_at
+from .validate import check_size, validate_at, validate_text
 
 # llm(system, user) -> str (expected JSON)
 LLM = Callable[[str, str], str]
@@ -69,25 +69,21 @@ def consolidate(
         return [keep(text)]
 
     facts = _facts_in(llm(EXTRACT_SYSTEM, text))
-    if facts is None:
+    stored = None if facts is None else _storable(facts)
+    if stored is None:
         print("memTREE: unusable LLM reply; kept the note as written", file=sys.stderr)
         return [keep(text)]
-    if not facts:
+    if not stored:
         return []  # the LLM read the note and found nothing lasting in it
 
     mids: list[str] = []
     said: set[tuple[str, str]] = set()  # (subject, predicate) pairs this message has set
-    for f in facts:
-        fact = _triple(f)
-        ftext = _word(f.get("text")) or " ".join(fact).strip()
+    for fact, ftext in stored:
         if not ftext:
             continue
         if not all(fact):
             mids.append(keep(ftext))
             continue
-        safe = scrub_fact(*fact)
-        if safe != fact:  # the LLM's own wording would still carry the secret (rule P5)
-            fact, ftext = safe, " ".join(safe)
         # A message replaces what was known before it, but not what it says itself
         # ("speaks French and Italian"), and restating a known value replaces nothing:
         # record_fact checks that under the write lock, where a value another process
@@ -161,12 +157,35 @@ def _as_facts(answer: object) -> Optional[list[dict]]:
     items = answer if isinstance(answer, list) else [answer]
     facts = [f for f in items if isinstance(f, dict)]
     complete = [f for f in facts if all(_triple(f))]
-    # Only some providers cap a reply: a fact too big to store is not one clear answer.
-    fits = all(
-        len(" ".join(_triple(f))) <= MAX_TEXT_CHARS and len(_word(f.get("text"))) <= MAX_TEXT_CHARS
-        for f in facts
-    )
-    return facts if complete and fits and len(facts) == len(items) else None
+    return facts if complete and len(facts) == len(items) else None
+
+
+Stored = tuple[tuple[str, str, str], str]
+
+
+def _storable(facts: list[dict]) -> Optional[list[Stored]]:
+    """Each fact and its text as they would be stored, secrets masked (the LLM's own
+    wording too: rule P5), or None if one could not be stored as a note could: only
+    some providers cap a reply, and a fact with nothing visible, too long once masked,
+    or not valid Unicode is not one clear answer. The note is then kept (decision 14)."""
+    out: list[Stored] = []
+    for f in facts:
+        fact = _triple(f)
+        text = _word(f.get("text")) or " ".join(fact).strip()
+        try:
+            for part in (*fact, text):
+                if part:
+                    validate_text(part)  # cheap: before any regex runs
+            if all(fact) and (safe := scrub_fact(*fact)) != fact:
+                fact, text = safe, " ".join(safe)  # its wording would carry the secret
+            else:
+                text = redact(text)[0]
+            for part in (*fact, text, " ".join(fact)):  # the whole fact, as set_fact checks
+                check_size(part)
+        except MemTreeError:
+            return None
+        out.append((fact, text))
+    return out
 
 
 def _triple(f: dict) -> tuple[str, str, str]:
