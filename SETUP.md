@@ -100,7 +100,7 @@ and `mcpServers` shapes; if Antigravity doesn't pick it up, add the server via i
 MCP/plugins settings using the same `command` + `args` as above.
 
 Tools exposed: `memory_add`, `memory_search`, `memory_get`, `memory_forget`,
-`memory_reconcile`, `memory_fact`, `memory_recall`, `memory_timeline`, `memory_stats`,
+`memory_reconcile`, `memory_fact`, `memory_recall`, `memory_timeline`, `memory_core`, `memory_stats`,
 `memory_checkpoint`, `memory_reembed`.
 
 **Confused-deputy note:** a tool call that names a project other than the bound one is refused.

@@ -2,7 +2,7 @@
 
 ## Python API (the core)
 - `mem = MemTree(project="myproj")`  → opens `~/.memtree/myproj.db`
-- `mem.add(text, *, tier="episodic|semantic|procedural", source=None, entities=None) -> list[id]`
+- `mem.add(text, *, tier="episodic|semantic|procedural|core", source=None, entities=None) -> list[id]`
 - `mem.search(query, *, k=8, tier=None, at=None, threshold=None) -> RetrievalResult`  (at = as-of timestamp; honors valid_from/invalid_at; `k` must be > 0)
 - `mem.forget(id=None, *, predicate=None)`  → sets `invalid_at` (never hard-deletes by default)
 - `mem.reconcile(observation)`  → optional LLM add/update/invalidate
@@ -12,5 +12,5 @@
 `id · project · tier · text · embedding · model · dim · entities(json) · valid_from · invalid_at · source · ts`
 
 ## MCP tools (server surface, stdio JSON-RPC only — no HTTP MCP)
-`memory_add`, `memory_search`, `memory_get`, `memory_forget`, `memory_reconcile`, `memory_fact`, `memory_recall`, `memory_timeline`, `memory_stats`, `memory_checkpoint`, `memory_reembed`.
+`memory_add`, `memory_search`, `memory_get`, `memory_forget`, `memory_reconcile`, `memory_fact`, `memory_recall`, `memory_timeline`, `memory_core`, `memory_stats`, `memory_checkpoint`, `memory_reembed`.
 The host binds the project (`MEMTREE_PROJECT`, else the launch folder's name plus a hash of its full path); a tool call that names a different `project` is refused. If `MEMTREE_PROJECTS` is set, a project outside it is rejected. Return retrieved rows serialized as **TOON** when uniform.

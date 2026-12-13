@@ -15,6 +15,8 @@ from .core import MemTree
 from .errors import MemTreeError
 from .schema import clock
 from .redact import scrub_fact
+from .serialize import format_core
+from .store import TIERS, Store
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -27,7 +29,7 @@ def _build_parser() -> argparse.ArgumentParser:
     a = sub.add_parser("add")
     with_project(a)
     a.add_argument("text")
-    a.add_argument("--tier", default="episodic", choices=["episodic", "semantic", "procedural"])
+    a.add_argument("--tier", default="episodic", choices=list(TIERS))
     a.add_argument("--source")
     a.add_argument("--infer", action="store_true")
     a.add_argument("--at", type=float)
@@ -53,6 +55,9 @@ def _build_parser() -> argparse.ArgumentParser:
     rc = sub.add_parser("reconcile")
     with_project(rc)
     rc.add_argument("observation")
+    sub.add_parser("core", help="list the pinned project rules").add_argument(
+        "--project", required=True
+    )
     sub.add_parser("stats").add_argument("--project", required=True)
     sub.add_parser("new-db").add_argument("--project", required=True)
     sub.add_parser("reembed").add_argument("--project", required=True)
@@ -107,6 +112,14 @@ def main(argv: Optional[list[str]] = None) -> int:
 
         serve()
         return 0
+    if args.cmd == "core":  # a plain read: no model to load
+        try:
+            with Store(args.project) as store:
+                print(format_core(store.core()))
+        except MemTreeError as e:
+            print(f"memtree: {e}", file=sys.stderr)
+            return 1
+        return 0
 
     try:
         mt = MemTree(args.project)
@@ -115,17 +128,16 @@ def main(argv: Optional[list[str]] = None) -> int:
         return 1
     try:
         if args.cmd == "add":
-            print(
-                "\n".join(
-                    mt.add(
-                        args.text,
-                        tier=args.tier,
-                        source=args.source,
-                        infer=args.infer,
-                        at=args.at,
-                    )
-                )
+            ids = mt.add(
+                args.text, tier=args.tier, source=args.source, infer=args.infer, at=args.at
             )
+            print("\n".join(ids))
+            if args.tier == "core":
+                print(
+                    "memtree: pinned; it loads into every session as a project rule "
+                    "(`memtree forget` the id to unpin)",
+                    file=sys.stderr,
+                )
         elif args.cmd == "search":
             if args.k is not None and args.k <= 0:
                 raise MemTreeError(f"k must be a positive integer, got {args.k}")
