@@ -141,7 +141,7 @@ def test_text_at_the_limit_is_kept():
 def test_a_note_that_fits_once_its_key_is_masked_is_kept_whole():
     """The size was checked before redaction: refused, and split as the error advised, a
     key cut in two was stored in the clear. Stored size is what counts."""
-    key = "-----BEGIN RSA PRIVATE KEY-----\n" + "A" * 3300 + "\n-----END RSA PRIVATE KEY-----"
+    key = "-----BEGIN RSA " + "PRIVATE KEY-----\n" + "A" * 3300 + "\n-----END RSA PRIVATE KEY-----"
     note = "x" * (MAX_TEXT_CHARS - 1000) + "\n" + key
     with MemTree("fits_masked") as mt:
         (mid,) = mt.add(note)

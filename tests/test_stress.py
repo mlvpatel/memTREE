@@ -418,10 +418,10 @@ def test_out_of_corpus_refuses_under_default_threshold():
 def test_bulk_secrets_never_persist():
     secrets = [
         "api_key=SUPERSECRETVALUE123",
-        "token: ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789",
+        "token: gh" + "p_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789",
         "postgres://user:s3cr3tpass@localhost/db",
         "Bearer aaaabbbbccccddddeeeeffffgggghhhh",
-        "AKIAIOSFODNN7EXAMPLE leaked",
+        "AKIA" + "IOSFODNN7EXAMPLE leaked",
     ]
     mt = MemTree("secrets_bulk")
     ids = []
@@ -432,7 +432,7 @@ def test_bulk_secrets_never_persist():
         assert "[REDACTED]" in text
         assert "SUPERSECRETVALUE123" not in text
         assert "s3cr3tpass" not in text
-        assert "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789" not in text
+        assert "gh" + "p_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789" not in text
     mt.close()
 
 

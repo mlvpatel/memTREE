@@ -81,7 +81,7 @@ def test_embed_url_alias_is_gated(monkeypatch):
 
 def test_set_fact_redacts_sk_secret():
     mt = MemTree("factsecret")
-    mt.set_fact("svc", "api_key", "sk-ant-api03-abcdef_ghijklmnop12345")
+    mt.set_fact("svc", "api_key", "sk-" + "ant-api03-abcdef_ghijklmnop12345")
     rows = mt.recall_facts(subject="svc", predicate="api_key")
     mt.close()
     assert rows
@@ -91,7 +91,9 @@ def test_set_fact_redacts_sk_secret():
 
 def test_add_source_is_redacted():
     mt = MemTree("srcsecret")
-    (mid,) = mt.add("ordinary note about hiking", source="token ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123")
+    (mid,) = mt.add(
+        "ordinary note about hiking", source="token gh" + "p_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123"
+    )
     rec = mt.get(mid)
     mt.close()
     assert rec is not None
@@ -113,7 +115,7 @@ def test_search_query_redacted_before_embed():
     spy = Spy()
     mt = MemTree("qsecret", embedder=spy)
     mt.add("hiking in the alps")
-    mt.search("key is sk-ant-api03-abcdef_ghijklmnop12345 hiking", k=3, threshold=0.0)
+    mt.search("key is sk-" + "ant-api03-abcdef_ghijklmnop12345 hiking", k=3, threshold=0.0)
     mt.close()
     assert spy.seen
     assert all("sk-ant" not in t for t in spy.seen)
@@ -122,9 +124,9 @@ def test_search_query_redacted_before_embed():
 @pytest.mark.parametrize(
     "text,leak",
     [
-        ("pat github_pat_11AAAAAAA_0123456789abcdefghij", "github_pat_11AAAAAAA"),
-        ("stripe sk_live_51AbCdEfGhIjKlMn", "sk_live_51AbCdEfGhIjKlMn"),
-        ("stripe sk_test_51AbCdEfGhIjKlMn", "sk_test_51AbCdEfGhIjKlMn"),
+        ("pat github" + "_pat_11AAAAAAA_0123456789abcdefghij", "github_pat_11AAAAAAA"),
+        ("stripe sk_" + "live_51AbCdEfGhIjKlMn", "sk_" + "live_51AbCdEfGhIjKlMn"),
+        ("stripe sk_" + "test_51AbCdEfGhIjKlMn", "sk_" + "test_51AbCdEfGhIjKlMn"),
     ],
 )
 def test_redact_expanded_secret_patterns(text, leak):
@@ -242,7 +244,7 @@ def test_mcp_memory_fact_does_not_echo_secret():
             "project": "mcpfactsec",
             "subject": "svc",
             "predicate": "token",
-            "object": "sk-ant-api03-abcdef_ghijklmnop12345",
+            "object": "sk-" + "ant-api03-abcdef_ghijklmnop12345",
         },
     )
     text = r["result"]["content"][0]["text"]

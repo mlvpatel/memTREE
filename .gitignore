@@ -30,5 +30,6 @@ htmlcov/
 
 # ruflo-core plugin local runtime state
 .claude-flow/
+.swarm/
 .claude/proven-config.json
 .claude/.proven-config-version

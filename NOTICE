@@ -12,8 +12,8 @@ the origin and its license (see rules/RULES.md invariant C1).
    (mem0/configs/prompts.py), and the SQLite history/audit idea
    (mem0/memory/storage.py).
 
-2. mempalace — https://github.com/ (user's local repo, mempalace-develop)
-   License: MIT
+2. mempalace — https://github.com/MemPalace/mempalace
+   License: MIT, Copyright (c) 2026 MemPalace Contributors
    Adapted: the provider-behind-one-interface embedding/LLM client design and
    `_endpoint_is_local` egress gate (mempalace/llm_client.py, embedding.py), the
    backend/collection contract + `check_embedder_identity` (backends/base.py), and
