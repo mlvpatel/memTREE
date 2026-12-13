@@ -9,18 +9,17 @@ import re
 import sys
 from typing import Optional
 
-_KEY_LABEL = r"[A-Z ]*PRIVATE KEY(?: BLOCK)?"  # RSA, EC, OPENSSH, ENCRYPTED, PGP ... BLOCK
-_BEGIN = rf"-----BEGIN {_KEY_LABEL}-----"
-_END = rf"-----END {_KEY_LABEL}-----"
-
 _PATTERNS: list[tuple[str, re.Pattern[str]]] = [
-    ("private_key", re.compile(rf"{_BEGIN}.*?{_END}", re.DOTALL)),
-    # A key split across two notes leaves a half with no END and one with no BEGIN.
-    # As in a key file, the header ends its line and the footer starts one: the first
-    # half is masked to the end of the text, the second from its start. A header or
-    # footer only mentioned inline is left alone.
-    ("private_key", re.compile(rf"{_BEGIN}[ \t]*\r?\n.*", re.DOTALL)),
-    ("private_key", re.compile(rf"\A.*\n[ \t]*{_END}", re.DOTALL)),
+    # A key split across two notes leaves a half with no END and one with no BEGIN:
+    # the first is masked to the end of the text, the second from its start.
+    (
+        "private_key",
+        re.compile(
+            r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)",
+            re.DOTALL,
+        ),
+    ),
+    ("private_key", re.compile(r"\A.*-----END [A-Z ]*PRIVATE KEY-----", re.DOTALL)),
     ("api_key", re.compile(r"\bsk-(?:ant-)?[A-Za-z0-9_\-]{16,}\b")),
     ("stripe_key", re.compile(r"\bsk_(?:live|test)_[A-Za-z0-9]{8,}\b")),
     ("google_key", re.compile(r"\bAIza[0-9A-Za-z_\-]{35}\b")),
@@ -40,9 +39,7 @@ _PATTERNS: list[tuple[str, re.Pattern[str]]] = [
 # one of those. The separator group tolerates a closing quote after the key so
 # JSON-style `"password": "…"` is caught too.
 _KV = re.compile(
-    # Start only where a name starts: after a hyphen inside one (`a-a-a-...`) every
-    # position was a start, and each rescanned the rest of the run (quadratic).
-    r"(?i)(?<![A-Za-z0-9_])(?<![A-Za-z0-9]-)"
+    r"(?i)(?<![A-Za-z0-9_])"
     r"((?:[A-Za-z0-9]+[_-])*"
     r"(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?key|token|credentials?)"
     r"(?:[_-][A-Za-z0-9]+)*)"
@@ -54,7 +51,7 @@ _PROSE_SECRET = re.compile(
     r"(?i)\b(password|passphrase|api\s?key|secret|token)(\s+(?:is|was)\s+)(\S{6,})"
 )
 # scheme://user:password@host  ->  mask the password
-_URL_CRED = re.compile(r"(?<![\w+.\-])([a-z][a-z0-9+.\-]*://[^:/\s]+:)([^@/\s]+)(@)")
+_URL_CRED = re.compile(r"\b([a-z][a-z0-9+.\-]*://[^:/\s]+:)([^@/\s]+)(@)")
 
 _MASK = "[REDACTED]"
 
