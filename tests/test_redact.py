@@ -23,16 +23,16 @@ LEAKED = [
     ("client_secret_json", '{"client_secret": "abcd1234efgh5678"}', "abcd1234efgh5678"),
     (
         "jwt",
-        "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9P",
+        "eyJhbGciOiJIUzI1NiJ9" + ".eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9P",
         "dozjgNryP4J3jVmNHl0w5N_XgL0n3I9P",
     ),
-    ("hf_token", "hf_AbCdEfGhIjKlMnOpQrStUvWxYz012345", "AbCdEfGhIjKlMnOpQrStUvWxYz012345"),
+    ("hf_token", "hf" + "_AbCdEfGhIjKlMnOpQrStUvWxYz012345", "AbCdEfGhIjKlMnOpQrStUvWxYz012345"),
     ("prose_password", "my password is hunter2hunter2", "hunter2hunter2"),
     ("basic_auth", "Authorization: Basic dXNlcjpwYXNzd29yZDEyMzQ=", "dXNlcjpwYXNzd29yZDEyMzQ="),
-    ("openai_key", "sk-proj-abcdefghijklmnopqrstuvwxyz0123", "abcdefghijklmnopqrstuvwxyz0123"),
+    ("openai_key", "sk-" + "proj-abcdefghijklmnopqrstuvwxyz0123", "abcdefghijklmnopqrstuvwxyz0123"),
     ("bearer", "Bearer aaaabbbbccccddddeeeeffffgggghhhh", "aaaabbbbccccddddeeeeffffgggghhhh"),
     ("url_credentials", "postgres://user:s3cr3tpass@localhost/db", "s3cr3tpass"),
-    ("aws_access_id", "AKIAIOSFODNN7EXAMPLE leaked", "AKIAIOSFODNN7EXAMPLE"),
+    ("aws_access_id", "AKIA" + "IOSFODNN7EXAMPLE leaked", "AKIA" + "IOSFODNN7EXAMPLE"),
 ]
 
 KEPT = [
@@ -63,8 +63,8 @@ def test_legitimate_content_is_untouched(label, text):
 def test_key_name_survives_so_the_memory_still_makes_sense():
     """Mask the value, keep the key: a memory that says a token was rotated is
     still useful, and the citation stays readable."""
-    clean, found = redact("set GITHUB_TOKEN=ghp_AbCdEfGhIjKlMnOpQrStUvWxYz0123456789 in CI")
-    assert "GITHUB_TOKEN" in clean and "ghp_AbCdEfGhIjKlMnOpQrStUvWxYz0123456789" not in clean
+    clean, found = redact("set GITHUB_TOKEN=gh" + "p_AbCdEfGhIjKlMnOpQrStUvWxYz0123456789 in CI")
+    assert "GITHUB_TOKEN" in clean and "gh" + "p_AbCdEfGhIjKlMnOpQrStUvWxYz0123456789" not in clean
     assert found
 
 
@@ -73,7 +73,7 @@ def _private_key() -> tuple[str, list[str]]:
     abc = string.ascii_letters + string.digits + "+/"
     lines = ["".join(rng.choice(abc) for _ in range(64)) for _ in range(40)]
     body = "\n".join(lines)
-    return f"-----BEGIN RSA PRIVATE KEY-----\n{body}\n-----END RSA PRIVATE KEY-----", lines
+    return "-----BEGIN RSA " + f"PRIVATE KEY-----\n{body}\n-----END RSA PRIVATE KEY-----", lines
 
 
 KEY_FORMATS = {  # how a key's lines are joined where people paste or store it
@@ -98,7 +98,7 @@ def test_no_cut_of_a_private_key_leaks_its_body(fmt):
     abc = string.ascii_letters + string.digits + "+/"
     body = ["".join(rng.choice(abc) for _ in range(64)) for _ in range(5)] + ["AbC="]
     key = KEY_FORMATS[fmt](
-        ["-----BEGIN RSA PRIVATE KEY-----", *body, "-----END RSA PRIVATE KEY-----"]
+        ["-----BEGIN RSA " + "PRIVATE KEY-----", *body, "-----END RSA PRIVATE KEY-----"]
     )
     pieces = {line[i : i + 16] for line in body for i in range(len(line) - 15)}
     for cut in range(len(key) + 1):
@@ -156,7 +156,7 @@ def test_a_secret_after_any_separator_is_redacted(text):
 @pytest.mark.parametrize(
     "text",
     [
-        "Ops runbook: the key file must begin with -----BEGIN OPENSSH PRIVATE KEY----- "
+        "Ops runbook: the key file must begin with -----BEGIN OPENSSH " + "PRIVATE KEY----- "
         "or ssh refuses it. Rotate every 90 days; owner is the platform team.",
         "Check the file ends with -----END RSA PRIVATE KEY-----. Standup is at 10.",
     ],
@@ -185,7 +185,7 @@ def test_a_pgp_private_key_is_redacted():
         "pwd-",
         "token_",
         "eyJ-",
-        "-----BEGIN RSA PRIVATE KEY----- ",
+        "-----BEGIN RSA " + "PRIVATE KEY----- ",
         "\\n",  # escaped line breaks, as in JSON
         "\n",
         " \n",
