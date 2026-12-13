@@ -8,9 +8,10 @@ dependencies = []
 
 [project.optional-dependencies]
 fast = ["fastembed>=0.4"]              # lean local embeddings (ONNX)
-# accuracy-max: bge-m3 + reranker-v2-m3. transformers pinned <5 — FlagEmbedding 1.3's
-# reranker calls tokenizer.prepare_for_model, removed in transformers v5.
-flag = ["FlagEmbedding>=1.3", "transformers>=4.44,<5"]
+# accuracy-max: bge-m3 + reranker-v2-m3. FlagEmbedding >=1.4.1 shims the
+# tokenizer.prepare_for_model call transformers v5 removed (1.4.2 is the verified floor);
+# transformers 5.10 clears the open security advisories (see memory/decisions.md).
+flag = ["FlagEmbedding>=1.4.2", "transformers>=5.10"]
 vec = ["sqlite-vec>=0.1"]              # ANN store (graduation path)
 np = ["numpy>=1.26"]
 
