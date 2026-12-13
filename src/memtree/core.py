@@ -52,7 +52,7 @@ class MemTree:
         check_size(text, hint="split it into several memories")
         if secrets:
             print(f"memTREE: redacted {len(secrets)} secret(s) before storing", file=sys.stderr)
-        source = scrub_warn(source, label="source")
+        source = _source(source)
         llm_cb = None
         if infer and self._llm is not None:
             llm_cb = as_callable(self._llm)
@@ -146,7 +146,7 @@ class MemTree:
         check_size(" ".join(fact), what="a fact", hint="store long text as a note")
         if fact != (subject, predicate, obj):
             print("memTREE: redacted a secret in a fact before storing", file=sys.stderr)
-        source = scrub_warn(source, label="source")
+        source = _source(source)
         record_fact(
             self.store, self.embedder, self.kg, fact, text=" ".join(fact), source=source, at=at
         )
@@ -219,3 +219,13 @@ class MemTree:
         holds its sqlite file handles (and, after a failure, could hold a write
         lock) until the interpreter gets around to collecting it."""
         self.close()
+
+
+def _source(source: Optional[str]) -> Optional[str]:
+    """A source as stored: a string within the limit and valid Unicode (checked as
+    given, so masking stays cheap), its secrets masked. None stays None."""
+    if source is not None:
+        if not isinstance(source, str):
+            raise MemTreeError(f"a source must be a string, got {type(source).__name__}")
+        check_size(source, what="a source", hint="shorten it")
+    return scrub_warn(source, label="source")

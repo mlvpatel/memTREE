@@ -14,6 +14,7 @@ import time
 
 import pytest
 
+from memtree import core
 from memtree.cli import main
 from memtree.consolidate import consolidate
 from memtree.core import MemTree
@@ -206,3 +207,94 @@ def test_an_oversized_fact_from_the_llm_keeps_the_note():
             mt.store, mt.embedder, mt.kg, "the api moved", infer=True, llm=lambda system, user: huge
         )
         assert [mt.get(i).text for i in ids] == ["the api moved"]
+
+
+def test_a_huge_note_is_refused_before_redaction(monkeypatch):
+    """The size is checked on masked text, so redaction ran on text of any size first
+    (103 s on 100k characters of `a-a-a-`); text that could never fit is refused before."""
+
+    def must_not_run(text):
+        raise AssertionError("redaction ran on text that could never fit")
+
+    monkeypatch.setattr(core, "redact", must_not_run)
+    with MemTree("huge_raw") as mt, pytest.raises(MemTreeError):
+        mt.add("x" * (8 * MAX_TEXT_CHARS + 1))
+
+
+BAD_LLM_FACTS = {
+    "grows when masked": {"subject": "api", "predicate": "notes", "object": "pwd=abcd " * 3600},
+    "nothing visible": {"subject": "api", "predicate": "notes", "object": "​"},
+    "lone surrogate": {"subject": "api", "predicate": "notes", "object": "x\ud800"},
+    "whole fact too long": {
+        "subject": "x" * 12_000,
+        "predicate": "is",
+        "object": "y" * 24_000,
+        "text": "short summary",
+    },
+}
+
+
+@pytest.mark.parametrize("fact", BAD_LLM_FACTS.values(), ids=BAD_LLM_FACTS.keys())
+def test_an_llm_fact_that_cannot_be_stored_keeps_the_note(fact):
+    """Reconcile checked an LLM fact's size before masking, and not its text at all: a
+    fact grew past the limit, an invisible one was stored, and a surrogate lost the note."""
+    reply = json.dumps([fact])
+    with MemTree("llm_bad") as mt:
+        ids = consolidate(
+            mt.store,
+            mt.embedder,
+            mt.kg,
+            "the api moved",
+            infer=True,
+            llm=lambda system, user: reply,
+        )
+        assert [mt.get(i).text for i in ids] == ["the api moved"]
+
+
+def test_the_llm_wording_of_a_fact_is_redacted():
+    """The triple was scrubbed, but the LLM's own sentence was stored as written."""
+    reply = json.dumps(
+        [
+            {
+                "subject": "prod db",
+                "predicate": "login",
+                "object": "admin",
+                "text": "the prod db password is Xy7kLm9qqZ",
+            }
+        ]
+    )
+    with MemTree("llm_text") as mt:
+        ids = consolidate(
+            mt.store,
+            mt.embedder,
+            mt.kg,
+            "prod db login",
+            infer=True,
+            llm=lambda system, user: reply,
+        )
+        assert all("Xy7kLm9qqZ" not in mt.get(i).text for i in ids)
+
+
+@pytest.mark.parametrize(
+    "source",
+    ["chat \udcff", "s" * (MAX_TEXT_CHARS + 1), 42],
+    ids=["surrogate", "too long", "not text"],
+)
+def test_a_source_is_checked(source):
+    """A source was stored at any size, and a lone surrogate in it crashed the CLI."""
+    with MemTree("bad_source") as mt:
+        with pytest.raises(MemTreeError):
+            mt.add("a note", source=source)
+        with pytest.raises(MemTreeError):
+            mt.set_fact("api", "runs_on", "Fly", source=source)
+        assert mt.stats()["total"] == 0
+    if isinstance(source, str):
+        assert main(["add", "--project", "bad_source", "a note", "--source", source]) == 1
+
+
+def test_private_use_glyphs_are_visible_and_blank_fillers_are_not():
+    with MemTree("glyphs") as mt:
+        assert mt.add("")  # Nerd Font icons
+        for blank in ("ㅤ", "⠀⠀"):  # Hangul filler, braille blank
+            with pytest.raises(MemTreeError):
+                mt.add(blank)
