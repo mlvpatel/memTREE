@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-Audit-gap upgrade (no release yet):
+## 0.2.0 — 2026-12-13
+
+Audit-gap upgrade:
 
 - **P0** MCP servers bound by launch folder get one store **per folder path**; same-named folders used to share one. Stores are now `<folder>-<hash>.db`. If an older `<folder>.db` holds memories, the server refuses and says how to choose.
 - **P0** Facts set with `memory_fact` / `memtree fact` are found by search, and a corrected or forgotten fact stops being found. Forgetting a fact's memory by id forgets the fact too. Concurrent corrections are no longer refused as out of order. An outdated fact from `reconcile` is kept as history, not as current. A credential split across a fact's parts (`svc` / `password` / value) is redacted.
