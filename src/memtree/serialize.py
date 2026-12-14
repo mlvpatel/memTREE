@@ -88,10 +88,39 @@ def format_core(records: List[Record]) -> str:
     return "\n".join(lines)
 
 
+_COMPACT_WIDTH = 160  # characters of a match's first line shown by `compact`
+
+
+def format_compact(records: List[Record]) -> str:
+    """One line per match (decision 22): id, date, score and the first line of its text,
+    so an agent can scan many matches cheaply and read the ones it needs by id."""
+    lines = []
+    for r in records:
+        first = _shown(next((s for s in r.text.splitlines() if s.strip()), ""))
+        if len(first) > _COMPACT_WIDTH:
+            first = first[: _COMPACT_WIDTH - 1] + "…"
+        src = _shown(r.source) if r.source else "-"  # provenance stays (rule R4)
+        lines.append(f"{r.id}  {_day(r.valid_from)}  {r.score:.3f}  [{src}]  {first}")
+    return "\n".join(lines)
+
+
+def _day(t: object) -> str:
+    """A UTC date, or the raw value for one a date cannot hold (stores from before times
+    were validated can hold text there)."""
+    if not isinstance(t, (int, float)):
+        return repr(t)
+    try:
+        return datetime.fromtimestamp(t, tz=timezone.utc).date().isoformat()
+    except (ValueError, OverflowError, OSError):
+        return repr(t)
+
+
 def _shown(s: str) -> str:
     """Control and format characters as escapes, so a pin's text or source cannot redraw
     the listing (a fake bullet, a terminal escape hiding what the model still reads)."""
     return "".join(
-        f"\\u{ord(c):04x}" if c != "\t" and unicodedata.category(c) in ("Cc", "Cf") else c
+        (f"\\U{ord(c):08x}" if ord(c) > 0xFFFF else f"\\u{ord(c):04x}")
+        if c != "\t" and unicodedata.category(c) in ("Cc", "Cf", "Zl", "Zp")
+        else c
         for c in s
     )

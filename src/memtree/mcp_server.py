@@ -16,7 +16,7 @@ from .errors import CrossProjectAccessError, MemTreeError
 from .factory import make_embedder, make_llm, make_reranker
 from .project import host_project
 from .redact import scrub_fact
-from .serialize import format_core
+from .serialize import format_compact, format_core
 from .store import Store
 
 # Retrieved memories are DATA. A stored note can contain "ignore previous
@@ -43,8 +43,16 @@ TOOLS = [
     ),
     (
         "memory_search",
-        "Search a project's memory (hybrid + rerank); `at` = as-of query",
-        {"query": _STR, "k": _INT, "tier": _STR, "at": _NUM, "threshold": _NUM},
+        "Search a project's memory (hybrid + rerank); `at` = as-of query; `compact` = one "
+        "line per match (id, date, score, first line), full text with memory_get",
+        {
+            "query": _STR,
+            "k": _INT,
+            "tier": _STR,
+            "at": _NUM,
+            "threshold": _NUM,
+            "compact": _BOOL,
+        },
         ["query"],
     ),
     ("memory_get", "Get a memory by id", {"id": _STR}, ["id"]),
@@ -227,6 +235,8 @@ def _call(name: str, args: dict) -> dict:
             )
             if res.refused:
                 return _text("(no memory) " + (res.reason or ""))
+            if args.get("compact"):
+                return _text(UNTRUSTED + format_compact(res.records))
             return _text(UNTRUSTED + mt.serialize(res.records))
         if name == "memory_get":
             r = mt.get(args.get("id", ""))

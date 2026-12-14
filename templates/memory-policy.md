@@ -11,6 +11,7 @@ Where each tool reads project rules:
 - **Cursor** → `.cursor/rules/memory.mdc`
 - **VS Code (Copilot)** → `.github/copilot-instructions.md`
 - **Antigravity** → project guidelines / rules
+- **Gemini CLI** → `GEMINI.md`
 
 ---
 ## Memory (memTREE)
@@ -18,11 +19,18 @@ Where each tool reads project rules:
 This project has long-term memory via the `memtree` MCP server. The server already knows which
 project this is: never pass a `project` argument.
 
-- **Before starting a task**, call `memory_search` with the user's goal to recall prior
-  decisions, preferences, and constraints. If it returns "(no memory)", just proceed.
+- **Before starting a task**, call `memory_core` for the project's pinned rules (Claude Code
+  loads them by itself), then `memory_search` with the user's goal to recall prior decisions,
+  preferences, and constraints. If it returns "(no memory)", just proceed. To scan many
+  matches cheaply, pass `compact: true` (one line each: id, date, score, first line) and
+  `memory_get` the ones you need.
 - **When something durable is decided or learned** — an architecture/library choice, a
   fixed bug's root cause, a user preference, a constraint, a gotcha — call `memory_add`
   with a factual, self-contained sentence and a short `source`. Do this without being asked.
+- **When you finish a task**, call `memory_add` with what was done and decided, in a few
+  self-contained sentences and a short `source`, so the next session can find it. (Claude Code
+  stores each turn by itself once `memtree hooks` is installed; other tools need this rule.)
+- **Pin** a memory (`tier: core`, loaded into every session as a rule) only when the user asks.
 - **For facts that change over time** (current status/owner/value), use `memory_fact`
   (subject, predicate, object) so new values supersede old ones and history is kept;
   `memory_search` finds them, `memory_recall` looks one up exactly (add `at` for as-of).
