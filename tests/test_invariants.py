@@ -148,9 +148,13 @@ def test_no_delete_outside_the_purge_path():
     """Supersede, never hard-DELETE — with one carve-out: the audited `purge`
     admin path in store.py, which exists so a leaked secret can be removed for
     good. Every other write path must still only set invalid_at."""
-    for name in ("kg.py", "core.py", "consolidate.py"):
-        src = (SRC / name).read_text()
-        assert not re.search(r"\bDELETE\s+FROM\b", src, re.IGNORECASE), f"DELETE FROM in {name}"
+    for path in SRC.glob("*.py"):
+        if path.name == "store.py":
+            continue  # checked below: purge() only
+        src = path.read_text()
+        assert not re.search(r"\bDELETE\s+FROM\b", src, re.IGNORECASE), (
+            f"DELETE FROM in {path.name}"
+        )
 
     store_src = (SRC / "store.py").read_text()
     assert "def purge(" in store_src, "purge is the only sanctioned DELETE path"

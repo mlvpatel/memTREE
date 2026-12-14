@@ -79,21 +79,22 @@ def sanitize_project(name: str) -> str:
     return slug
 
 
-def host_project() -> str:
+def host_project(folder: Optional[Path] = None) -> str:
     """Which project this process is bound to.
 
     The HOST decides — never the model. An MCP tool argument naming the project
     lets a prompt-injected model read another project's memories, which defeats
     the isolation the file layout provides. `MEMTREE_PROJECT` wins; otherwise
-    the folder the harness launched the server in: its name plus a hash of its
-    full path, because two repos called `backend` are still two projects.
+    the folder the harness launched the server in (or `folder`, for a capture
+    hook): its name plus a hash of its full path, because two repos called
+    `backend` are still two projects.
     """
     explicit = os.environ.get("MEMTREE_PROJECT")
     if explicit:
         return validate_project(explicit.strip())
     # ponytail: keyed on the path, so a moved folder starts a new store; set
     # MEMTREE_PROJECT to keep one. Git-aware identity comes with schema v2.
-    cwd = Path.cwd()
+    cwd = Path.cwd() if folder is None else folder
     name = sanitize_project(cwd.name)
     tag = hashlib.sha256(os.fsencode(cwd)).hexdigest()[:_PATH_TAG_LEN]
     bound = validate_project(f"{name[: _MAX_NAME - _PATH_TAG_LEN - 1]}-{tag}")
