@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **P2** Pinned core memory (decision 21): `memory_add` / `memtree add` with `tier="core"` pins a project rule, `memory_core` / `memtree core` list the pins, and `memory_forget` unpins. Pins load as rules, not as data, each with its id, date and source; together they may hold at most 4,000 characters.
+
 ## 0.2.0 — 2026-12-13
 
 Audit-gap upgrade:

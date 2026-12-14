@@ -86,7 +86,10 @@ def _to_record(row: sqlite3.Row, score: float = 0.0) -> Record:
     )
 
 
-TIERS = ("episodic", "semantic", "procedural")
+TIERS = ("episodic", "semantic", "procedural", "core")
+# Pinned (`core`) memories load into every session, so their current total is capped
+# (decision 21): about 1k tokens.
+CORE_LIMIT = 4_000
 _PURGED_FACT = "edge:purged"  # stands in for a purged fact's `edge:subject:predicate`
 
 _WAL_ATTEMPTS = 50
@@ -319,6 +322,8 @@ class Store:
             self.check_identity(model, dim)
         mid = uuid.uuid4().hex
         now = tick(self.con)
+        if tier == "core" and (invalid_at is None or invalid_at > now):
+            self._check_core_room(len(text), now)
         vf = now if valid_from is None else valid_from
         t = now if ts is None else ts
         self.con.execute(
@@ -346,6 +351,30 @@ class Store:
             (uuid.uuid4().hex, mid, "add", None, text, t),
         )
         return mid
+
+    def _check_core_room(self, size: int, now: float) -> None:
+        """Pins that hold now or later, plus this one, must fit CORE_LIMIT. Called under
+        the write lock, so two concurrent pins cannot both get past it."""
+        # Counted in Python: SQLite's LENGTH() stops at the first NUL.
+        used = sum(
+            len(t)
+            for (t,) in self.con.execute(
+                "SELECT text FROM memories"
+                " WHERE tier='core' AND (invalid_at IS NULL OR invalid_at > ?)",
+                (now,),
+            )
+        )
+        if used + size > CORE_LIMIT:
+            raise MemTreeError(
+                f"pinned memories would hold {used + size:,} characters, over the "
+                f"{CORE_LIMIT:,} limit; forget a pin first (memory_core lists them)"
+            )
+
+    def core(self) -> list[Record]:
+        """The pins that hold now, oldest first (decision 21)."""
+        clause, params = self._valid_clause(None)
+        sql = f"SELECT * FROM memories WHERE tier='core' AND {clause} ORDER BY valid_from, rowid"
+        return [_to_record(r) for r in self.con.execute(sql, params)]
 
     def invalidate(self, mid: str, *, at: Optional[float] = None) -> bool:
         """Retire a memory that states no facts, or end it sooner if it was due to end

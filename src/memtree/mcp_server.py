@@ -14,6 +14,7 @@ from .errors import CrossProjectAccessError, MemTreeError
 from .factory import make_embedder, make_llm, make_reranker
 from .project import host_project
 from .redact import scrub_fact
+from .serialize import format_core
 
 # Retrieved memories are DATA. A stored note can contain "ignore previous
 # instructions"; the host model must see it framed, not as a fresh directive.
@@ -75,6 +76,13 @@ TOOLS = [
         "Full history of a subject's facts (valid + superseded)",
         {"subject": _STR},
         ["subject"],
+    ),
+    (
+        "memory_core",
+        "Pinned project rules: the core memories every session loads. Pin one with "
+        "memory_add tier=core; unpin with memory_forget",
+        {},
+        [],
     ),
     ("memory_stats", "Project memory stats", {}, []),
     (
@@ -200,6 +208,11 @@ def _call(name: str, args: dict) -> dict:
                 infer=bool(args.get("infer")),
                 at=args.get("at"),
             )
+            if args.get("tier") == "core":
+                return _text(
+                    f"pinned {len(ids)}: {','.join(ids)} (loads into every session as a "
+                    "project rule; memory_forget the id to unpin)"
+                )
             return _text(f"added {len(ids)}: {','.join(ids)}")
         if name == "memory_search":
             res = mt.search(
@@ -250,6 +263,8 @@ def _call(name: str, args: dict) -> dict:
         if name == "memory_timeline":
             rows = mt.timeline(args.get("subject", ""))
             return _text(UNTRUSTED + json.dumps([{k: f[k] for k in _FACT_KEYS} for f in rows]))
+        if name == "memory_core":
+            return _text(format_core(mt.core()))  # rules, not data (decision 21)
         if name == "memory_stats":
             return _text(json.dumps(mt.stats()))
         if name == "memory_checkpoint":

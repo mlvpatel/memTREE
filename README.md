@@ -94,7 +94,7 @@ flowchart TB
 flowchart LR
     subgraph surfaces [Surfaces]
         cli["CLI<br/>memtree …"]
-        mcp["MCP server<br/>stdio JSON-RPC · 11 tools"]
+        mcp["MCP server<br/>stdio JSON-RPC · 12 tools"]
     end
 
     core["Core facade<br/>one instance = one project"]
@@ -175,7 +175,7 @@ erDiagram
     memories {
         text id PK
         text project "isolation scope"
-        text tier "episodic|semantic|procedural"
+        text tier "episodic|semantic|procedural|core"
         text text "verbatim"
         blob embedding "float32 vector"
         text model
@@ -230,7 +230,7 @@ add · search · get · forget · reconcile · fact · recall · timeline · sta
 
 **MCP tools** (each opens only its project's DB):
 
-`memory_add` · `memory_search` · `memory_get` · `memory_forget` · `memory_reconcile` · `memory_fact` · `memory_recall` · `memory_timeline` · `memory_stats` · `memory_checkpoint` · `memory_reembed`
+`memory_add` · `memory_search` · `memory_get` · `memory_forget` · `memory_reconcile` · `memory_fact` · `memory_recall` · `memory_timeline` · `memory_core` · `memory_stats` · `memory_checkpoint` · `memory_reembed`
 
 See **[SETUP.md](SETUP.md)** for wiring memTREE into Claude Desktop, Codex, Cursor, VS Code, and Antigravity, and a drop-in [`templates/memory-policy.md`](templates/memory-policy.md) that makes any agent recall + record automatically.
 

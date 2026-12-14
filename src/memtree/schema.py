@@ -34,7 +34,7 @@ CREATE TABLE IF NOT EXISTS meta (
 CREATE TABLE IF NOT EXISTS memories (
     id         TEXT PRIMARY KEY,
     project    TEXT NOT NULL,
-    tier       TEXT NOT NULL,            -- episodic | semantic | procedural
+    tier       TEXT NOT NULL,            -- episodic | semantic | procedural | core
     text       TEXT NOT NULL,
     embedding  BLOB,                     -- float32 vector
     model      TEXT,

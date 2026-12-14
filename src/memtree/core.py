@@ -48,6 +48,12 @@ class MemTree:
         text = validate_text(text)
         if tier not in TIERS:
             raise MemTreeError(f"invalid tier {tier!r}; expected one of {TIERS}")
+        if tier == "core" and at is not None:
+            # Backdated it would claim an older date; dated ahead it would count against
+            # the limit while hidden from memory_core until it began (decision 21).
+            raise MemTreeError("a pin holds from now: `at` cannot date one")
+        if tier == "core" and infer:
+            raise MemTreeError("a pin is stored as written: `infer` does not apply to it")
         text, secrets = redact(text)  # P5: scrub credentials before persist AND before any LLM
         check_size(text, hint="split it into several memories")
         if secrets:
@@ -94,6 +100,10 @@ class MemTree:
 
     def get(self, mid: str) -> Optional[Record]:
         return self.store.get(mid)
+
+    def core(self) -> list[Record]:
+        """The pinned memories that hold now, oldest first (decision 21)."""
+        return self.store.core()
 
     def forget(self, mid: Optional[str] = None, *, predicate: Optional[str] = None) -> bool:
         if predicate:

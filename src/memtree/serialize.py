@@ -4,6 +4,8 @@ minified JSON. Carries citations/provenance (id, source, valid_from). Never stor
 from __future__ import annotations
 
 import json
+import unicodedata
+from datetime import datetime, timezone
 from typing import List
 
 from .store import Record
@@ -70,3 +72,26 @@ def serialize(records: List[Record], *, prefer_toon: bool = True) -> str:
     if prefer_toon and len(records) >= 2:
         return to_toon(records)
     return to_json(records)
+
+
+def format_core(records: List[Record]) -> str:
+    """Pins as the project's rules (decision 21): not framed as data, but each with its
+    id, date and source, so a pin nobody meant to make is visible and can be forgotten."""
+    if not records:
+        return "(no pinned memories)"
+    lines = ["Pinned project rules (memTREE core memory; forget a pin by its id):"]
+    for r in records:
+        day = datetime.fromtimestamp(r.valid_from, tz=timezone.utc).date().isoformat()
+        src = f", source {_shown(r.source)}" if r.source else ""
+        text = "\n  ".join(_shown(line) for line in r.text.splitlines()) or '""'
+        lines.append(f"- {text}  [id {r.id}, {day}{src}]")
+    return "\n".join(lines)
+
+
+def _shown(s: str) -> str:
+    """Control and format characters as escapes, so a pin's text or source cannot redraw
+    the listing (a fake bullet, a terminal escape hiding what the model still reads)."""
+    return "".join(
+        f"\\u{ord(c):04x}" if c != "\t" and unicodedata.category(c) in ("Cc", "Cf") else c
+        for c in s
+    )
