@@ -35,7 +35,7 @@ Legend for **Enforced by**: `T:` pytest · `H:` hook · `mypy` · `CI:` pipeline
 | # | Invariant | Enforced by |
 |---|-----------|-------------|
 | R1 | Retrieval **works with zero LLM**; the LLM is optional (reconcile/rerank only). | `code` `retrieve.py` imports no `llm` · `T:test_retrieve_no_llm` |
-| R2 | Retrieval **never generates** — it returns stored records **verbatim**. | `code` pipeline returns `Record`s, no synthesis · `serialize._esc` quotes a cell, never rewrites it · `T:test_toon_returns_text_and_source_verbatim` |
+| R2 | Retrieval **never generates** — it returns stored records **verbatim**. `memory_search` with `compact` is a preview (each match's first non-blank line, escaped, cut at 160 characters, with id, date, score and source); the full text comes from `memory_get`. | `code` pipeline returns `Record`s, no synthesis · `serialize._esc` quotes a cell, never rewrites it · `T:test_toon_returns_text_and_source_verbatim` · `T:test_compact_search_lists_one_line_per_match` · `T:test_a_compact_line_cannot_forge_a_row_or_the_frame` |
 | R3 | **Grounding threshold → refusal**: nothing clears threshold ⇒ explicit `(no memory)` refusal, never a guess. | `code` `retrieve.search` · `T:test_retrieve` refusal |
 | R4 | Results carry **provenance** (id, source, valid_from) as citations. | `code` `serialize` fields · `T:test_rerank_serialize` |
 | R5 | Retrieval is **deterministic**: fixed embedding ⇒ stable ranking/order. | `code` stable sort keys · `T:test_retrieve` determinism |
