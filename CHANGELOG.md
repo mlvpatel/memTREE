@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **P2** `scripts/bench.py --longmemeval FILE` runs the LongMemEval_S retrieval benchmark (decision 23): session and turn recall@1/5/10 over the answerable questions, refusal accuracy on the 30 abstention questions, the share wrongly refused, and p50/p95 search latency, as a Markdown table with the protocol it ran under. It never downloads anything or calls an LLM. With no flag the small bench is unchanged.
 - **P2** `memory_search` takes `compact`: one line per match (id, date, score and the first line, at most 160 characters), with full text through `memory_get`. The memory policy template asks hosts without capture hooks (Cursor, Codex, Gemini CLI) to `memory_add` each task's outcome, and to read `memory_core` first (decision 22).
 - **P1** Automatic capture in Claude Code (decision 22): `memtree hook <event>` stores each turn's prompt and closing reply word for word as one memory (secrets masked, parts of at most 32,768 characters, never trimmed), loads the pinned rules at session start, and never loads a model or fails a turn. `memtree hooks` prints the settings block. Hooks bind to the MCP server's store: `CLAUDE_PROJECT_DIR`, then the `MEMTREE_PROJECT` the folder's `.mcp.json` gives its memtree server.
 - **P2** Memories stored without a vector (hook captures, decision 22) are embedded before a search, in batches of 32, so they can pass the refusal threshold; never with a stub standing in for a missing backend. `memtree reembed --missing` does it ahead of time.
