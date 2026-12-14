@@ -52,7 +52,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(mid UNINDEXED, text);
 CREATE TABLE IF NOT EXISTS history (
     id       TEXT PRIMARY KEY,
     mid      TEXT NOT NULL,
-    event    TEXT NOT NULL,              -- add | invalidate | restore | reembed | purge | edge_add | edge_invalidate | edge_reopen | edge_link
+    event    TEXT NOT NULL,              -- add | invalidate | restore | reembed | embed | purge | edge_add | edge_invalidate | edge_reopen | edge_link
     old_text TEXT,
     new_text TEXT,
     ts       REAL NOT NULL

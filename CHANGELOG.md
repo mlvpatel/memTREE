@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **P2** Memories stored without a vector (hook captures, decision 22) are embedded before a search, in batches of 32, so they can pass the refusal threshold; never with a stub standing in for a missing backend. `memtree reembed --missing` does it ahead of time.
 - **P2** Pinned core memory (decision 21): `memory_add` / `memtree add` with `tier="core"` pins a project rule, `memory_core` / `memtree core` list the pins, and `memory_forget` unpins. Pins load as rules, not as data, each with its id, date and source; together they may hold at most 4,000 characters.
 
 ## 0.2.0 — 2026-12-13
