@@ -9,7 +9,7 @@ from typing import Optional
 
 from .config import get_profile
 from .consolidate import consolidate, record_fact
-from .errors import MemTreeError
+from .errors import EmbedderIdentityMismatchError, MemTreeError
 from .factory import make_embedder, make_llm, make_reranker, requested_reranker
 from .kg import KnowledgeGraph, kg_boost_fn
 from .llm import as_callable
@@ -86,6 +86,16 @@ class MemTree:
         at: Optional[float] = None,
         threshold: Optional[float] = None,
     ) -> RetrievalResult:
+        try:
+            self.embed_missing()  # captures land without a vector (decision 22)
+        except EmbedderIdentityMismatchError:
+            raise  # the search itself would refuse this store
+        except Exception as e:  # noqa: BLE001 — a backend failure must not cost the search
+            print(
+                f"memTREE: could not embed memories stored without a vector "
+                f"({type(e).__name__}: {e}); searching without them",
+                file=sys.stderr,
+            )
         return search(
             self.store,
             self.embedder,
@@ -178,6 +188,10 @@ class MemTree:
     def reembed(self) -> int:
         """Migrate this project's DB to the currently-configured embedder."""
         return self.store.reembed(self.embedder)
+
+    def embed_missing(self) -> int:
+        """Embed the memories stored without a vector, such as hook captures."""
+        return self.store.embed_missing(self.embedder)
 
     def checkpoint(self) -> None:
         """Fold WAL into the main file — run before backing up the .db by copying it."""

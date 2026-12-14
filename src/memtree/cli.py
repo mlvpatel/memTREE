@@ -60,7 +60,11 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     sub.add_parser("stats").add_argument("--project", required=True)
     sub.add_parser("new-db").add_argument("--project", required=True)
-    sub.add_parser("reembed").add_argument("--project", required=True)
+    re = sub.add_parser("reembed")
+    re.add_argument("--project", required=True)
+    re.add_argument(
+        "--missing", action="store_true", help="only memories with no vector (hook captures)"
+    )
     sub.add_parser("checkpoint").add_argument("--project", required=True)
     u = sub.add_parser("up")
     u.add_argument("--project", required=True)
@@ -202,6 +206,15 @@ def main(argv: Optional[list[str]] = None) -> int:
                 print(f"[{state}] {f['subject']} {f['predicate']} {f['object']}{until}")
             if not rows:
                 print("(none)")
+        elif args.cmd == "reembed" and args.missing:
+            missing = getattr(mt.embedder, "fallback_for", None)
+            if missing:
+                raise MemTreeError(
+                    f"refusing to embed with the offline stub: {missing!r} is unavailable and "
+                    "the stub is only standing in for it. Install that backend first"
+                )
+            n = mt.embed_missing()
+            print(f"embedded {n} memories that had no vector -> {mt.stats()['embedder']}")
         elif args.cmd == "reembed":
             n = mt.reembed()
             print(f"re-embedded {n} memories -> {mt.stats()['embedder']}")

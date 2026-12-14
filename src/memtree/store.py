@@ -15,6 +15,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+import sys
 import time
 import uuid
 from array import array
@@ -90,6 +91,7 @@ TIERS = ("episodic", "semantic", "procedural", "core")
 # Pinned (`core`) memories load into every session, so their current total is capped
 # (decision 21): about 1k tokens.
 CORE_LIMIT = 4_000
+EMBED_BATCH = 32  # memories embedded per model call when filling missing vectors
 _PURGED_FACT = "edge:purged"  # stands in for a purged fact's `edge:subject:predicate`
 
 _WAL_ATTEMPTS = 50
@@ -603,6 +605,58 @@ class Store:
                     continue  # one slipped in before the lock: embed it, then try again
                 self._write_vectors(vecs, embedder.model, embedder.dim)
             return len(vecs)
+
+    def embed_missing(self, embedder, *, batch: int = EMBED_BATCH) -> int:
+        """Give each memory stored without a vector (a hook's capture, decision 22) one
+        from `embedder`, in batches, and return how many. A fused score needs the vector
+        to pass the refusal threshold, so search runs this first. Never with a stub
+        standing in for a missing backend: the store would be locked to the stub."""
+        missing = getattr(embedder, "fallback_for", None)
+        if missing:
+            n = self.con.execute("SELECT COUNT(*) FROM memories WHERE embedding IS NULL")
+            left = n.fetchone()[0]
+            if left:
+                print(
+                    f"memTREE: {left} memories have no vector, so search cannot find them "
+                    f"until {missing!r} is installed",
+                    file=sys.stderr,
+                )
+            return 0
+        if embedder.dim:  # before any text reaches the model (Ollama learns its dim late)
+            self.check_identity(embedder.model, embedder.dim)
+        # ponytail: scans for NULL vectors on every search; a partial index on
+        # `embedding IS NULL` (schema v2) if stores grow large.
+        done, after = 0, 0
+        while True:
+            rows = self.con.execute(
+                "SELECT rowid, id, text FROM memories"
+                " WHERE embedding IS NULL AND rowid > ? ORDER BY rowid LIMIT ?",
+                (after, batch),
+            ).fetchall()
+            if not rows:
+                return done
+            after = rows[-1]["rowid"]
+            vecs = embedder.embed([r["text"] for r in rows])  # slow, so before the lock
+            if len(vecs) != len(rows):
+                raise MemTreeError(f"the embedder returned {len(vecs)} vectors for {len(rows)}")
+            for vec in vecs:  # every vector the size it claims; the first fill sets identity
+                self.admit(vec, embedder.model, embedder.dim)
+            with immediate(self.con):
+                self.check_identity(embedder.model, embedder.dim)  # again, under the lock
+                now = time.time()
+                for r, vec in zip(rows, vecs, strict=True):
+                    filled = self.con.execute(
+                        "UPDATE memories SET embedding=?, model=?, dim=?"
+                        " WHERE id=? AND embedding IS NULL",  # never over a newer vector
+                        (_encode(vec), embedder.model, embedder.dim, r["id"]),
+                    ).rowcount
+                    if filled:  # audited like reembed (rule T3); content-free
+                        self.con.execute(
+                            "INSERT INTO history(id,mid,event,old_text,new_text,ts)"
+                            " VALUES(?,?,?,?,?,?)",
+                            (uuid.uuid4().hex, r["id"], "embed", None, None, now),
+                        )
+                        done += 1
 
     def _texts_except(self, done: dict[str, list[float]]) -> dict[str, str]:
         rows = self.con.execute("SELECT id, text FROM memories ORDER BY ts")
