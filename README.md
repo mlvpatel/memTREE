@@ -41,6 +41,7 @@ memTREE borrows the best *permissively-licensed* parts of both (see [NOTICE](NOT
 - 🧭 **Zero-LLM retrieval with grounded refusal** — hybrid vector + keyword search, calibrated threshold. If nothing is relevant enough, it answers `(no memory)` instead of hallucinating.
 - 🔌 **Cross-LLM / cross-IDE** — one MCP server + CLI. Claude writes it, Codex reads it, your terminal sees the same store.
 - 🛡️ **Secrets never persisted** — API keys, tokens, private keys, and credentialed URLs are redacted before write *and* before any LLM sees them. Names and emails stay (they are memory, not secrets).
+- 📝 **Capture and pins** — in Claude Code, hooks store each turn's prompt and reply word for word with no manual command, and pinned project rules load into every session (`memtree hooks`, `memory_core`).
 - 🧩 **Stdlib-first core** — zero runtime dependencies; real models (bge-m3, reranker, Ollama) are opt-in extras.
 
 ---
@@ -225,7 +226,7 @@ Each project is a standalone `.db` with these tables + an FTS5 index. One `(mode
 **CLI** — every command takes `--project`:
 
 ```
-add · search · get · forget · reconcile · fact · recall · timeline · stats · reembed · checkpoint · new-db · up · mcp
+add · search · get · forget · reconcile · fact · recall · timeline · core · stats · reembed · checkpoint · new-db · up · mcp · hook · hooks
 ```
 
 **MCP tools** (each opens only its project's DB):

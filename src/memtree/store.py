@@ -372,6 +372,19 @@ class Store:
                 f"{CORE_LIMIT:,} limit; forget a pin first (memory_core lists them)"
             )
 
+    def record_folder(self, folder: Path) -> None:
+        """Note that an MCP server bound to this store was launched in `folder`: a capture
+        hook trusts a project name from that folder's `.mcp.json` only then (decision 22)."""
+        with immediate(self.con):
+            self.con.execute(
+                "INSERT INTO meta(key,value) VALUES(?,'1') ON CONFLICT(key) DO NOTHING",
+                (f"folder:{folder}",),
+            )
+
+    def has_folder(self, folder: Path) -> bool:
+        row = self.con.execute("SELECT 1 FROM meta WHERE key=?", (f"folder:{folder}",))
+        return row.fetchone() is not None
+
     def core(self) -> list[Record]:
         """The pins that hold now, oldest first (decision 21)."""
         clause, params = self._valid_clause(None)
@@ -459,6 +472,12 @@ class Store:
                 )
                 self._blank_fact_history(*fact)
                 self._tombstone(_PURGED_FACT, " ".join(fact))
+            # A capture hook's pending prompt may hold what is being purged; blank them
+            # all (decision 22): at worst a turn in flight loses its pairing.
+            self.con.execute(
+                "UPDATE meta SET value=? WHERE key LIKE 'pending:%'",
+                (json.dumps({"prompt": None, "used": True}),),
+            )
             # FTS5 keeps a deleted row's postings — the secret's own tokens — in
             # its segments until they are merged.
             self.con.execute("INSERT INTO memories_fts(memories_fts) VALUES('optimize')")

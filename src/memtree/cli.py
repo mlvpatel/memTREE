@@ -11,6 +11,8 @@ import sys
 from datetime import datetime, timezone
 from typing import Optional
 
+from .capture import EVENTS, settings_block
+from .capture import run as capture_run
 from .core import MemTree
 from .errors import MemTreeError
 from .schema import clock
@@ -70,6 +72,9 @@ def _build_parser() -> argparse.ArgumentParser:
     u.add_argument("--project", required=True)
     u.add_argument("--no-run", action="store_true")
     sub.add_parser("mcp")  # run the stdio MCP server (project is per-call)
+    hk = sub.add_parser("hook", help="handle a Claude Code hook event (its JSON on stdin)")
+    hk.add_argument("event", help=", ".join(EVENTS))  # not `choices`: exit 2 blocks a turn
+    sub.add_parser("hooks", help="print the hooks block for your Claude Code user settings")
     ft = sub.add_parser("fact")
     with_project(ft)
     ft.add_argument("--subject", required=True)
@@ -115,6 +120,18 @@ def main(argv: Optional[list[str]] = None) -> int:
         from .mcp_server import serve
 
         serve()
+        return 0
+    if args.cmd == "hook":  # never loads a model, never fails the turn (decision 22)
+        out = capture_run(args.event, sys.stdin.read())
+        if out:
+            print(out)
+        return 0
+    if args.cmd == "hooks":
+        print(json.dumps(settings_block(), indent=2))
+        print(
+            "memtree: paste this into ~/.claude/settings.json (merge it with any hooks there)",
+            file=sys.stderr,
+        )
         return 0
     if args.cmd == "core":  # a plain read: no model to load
         try:

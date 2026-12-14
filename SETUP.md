@@ -114,6 +114,13 @@ Drop [`templates/memory-policy.md`](templates/memory-policy.md) into each projec
 rules (CLAUDE.md / AGENTS.md / `.cursor/rules` / `.github/copilot-instructions.md`). Then the agent recalls at the start of a task and records durable
 decisions/preferences as it goes — the "auto-updating memory" behavior.
 
+**Claude Code captures by itself.** Run `memtree hooks` and paste the block it prints into
+`~/.claude/settings.json` (merge it with any hooks already there). One block serves every
+project: each turn's prompt and closing reply is stored word for word, secrets masked, in the
+same store as that folder's MCP server, and the project's pinned rules (`memtree add --tier
+core ...`, listed by `memtree core`) load at the start of every session. A hook never loads a
+model; the next search embeds what it stored. Decision 22 in `memory/decisions.md` has the details.
+
 ## Terminal
 
 The entry binary is symlinked onto `PATH` (via `~/.local/bin`):

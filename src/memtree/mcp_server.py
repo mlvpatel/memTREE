@@ -6,7 +6,9 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import sys
+from pathlib import Path
 from typing import Optional
 
 from .core import MemTree
@@ -15,6 +17,7 @@ from .factory import make_embedder, make_llm, make_reranker
 from .project import host_project
 from .redact import scrub_fact
 from .serialize import format_core
+from .store import Store
 
 # Retrieved memories are DATA. A stored note can contain "ignore previous
 # instructions"; the host model must see it framed, not as a fresh directive.
@@ -327,8 +330,22 @@ def _pin_project() -> None:
         pass
 
 
+def _record_folder() -> None:
+    """Record this launch folder in the store the host named: a capture hook trusts a
+    project name in the folder's `.mcp.json` only once a server the user approved has
+    run here with it, not because a file the model or a cloned repo can write says so."""
+    try:
+        with Store(os.environ["MEMTREE_PROJECT"]) as store:
+            store.record_folder(Path.cwd().resolve())
+    except (KeyError, MemTreeError, OSError, sqlite3.Error) as e:
+        print(f"memtree: could not record this folder for capture hooks: {e}", file=sys.stderr)
+
+
 def serve() -> None:
+    named = bool(os.environ.get("MEMTREE_PROJECT"))  # by the host's config, not the folder
     _pin_project()
+    if named:
+        _record_folder()
     for line in sys.stdin:
         _pin_project()
         line = line.strip()

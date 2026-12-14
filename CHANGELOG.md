@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **P1** Automatic capture in Claude Code (decision 22): `memtree hook <event>` stores each turn's prompt and closing reply word for word as one memory (secrets masked, parts of at most 32,768 characters, never trimmed), loads the pinned rules at session start, and never loads a model or fails a turn. `memtree hooks` prints the settings block. Hooks bind to the MCP server's store: `CLAUDE_PROJECT_DIR`, then the `MEMTREE_PROJECT` the folder's `.mcp.json` gives its memtree server.
 - **P2** Memories stored without a vector (hook captures, decision 22) are embedded before a search, in batches of 32, so they can pass the refusal threshold; never with a stub standing in for a missing backend. `memtree reembed --missing` does it ahead of time.
 - **P2** Pinned core memory (decision 21): `memory_add` / `memtree add` with `tier="core"` pins a project rule, `memory_core` / `memtree core` list the pins, and `memory_forget` unpins. Pins load as rules, not as data, each with its id, date and source; together they may hold at most 4,000 characters.
 
