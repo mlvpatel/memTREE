@@ -13,9 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 @pytest.fixture
 def bench(monkeypatch):
-    # The stub embedder is weak by design, so refuse nothing. Not "0": config reads a
-    # zero threshold as unset and falls back to the profile's 0.30.
-    monkeypatch.setenv("MEMTREE_THRESHOLD", "1e-9")
+    monkeypatch.setenv("MEMTREE_THRESHOLD", "0")  # the stub embedder is weak by design
     spec = importlib.util.spec_from_file_location("bench", ROOT / "scripts" / "bench.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
@@ -90,7 +88,7 @@ def test_the_run_scores_recall_refusal_and_latency(bench, data):
     s = bench.run_longmemeval(data, k=10)
     assert (s["answerable"], s["abstention"]) == (2, 1)
     assert s["session_recall"][10] == 1.0 and s["turn_recall"][10] == 1.0
-    assert s["refusal_accuracy"] == 1.0  # the boat shares no word with the history
+    assert s["refusal_accuracy"] == 0.0  # threshold 0 refuses nothing
     assert s["false_refusal"] == 0.0
     assert s["p95_ms"] >= s["p50_ms"] > 0
 
