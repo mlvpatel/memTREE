@@ -28,7 +28,9 @@ def get_profile() -> Profile:
     # unrelated queries <=0.27, so 0.30 refuses noise while keeping real matches.
     # Override per project with `search(..., threshold=...)` or MEMTREE_THRESHOLD.
     thr_env = os.environ.get("MEMTREE_THRESHOLD")
-    thr = float(thr_env) if thr_env else None
+    thr = float(thr_env) if thr_env else None  # 0 is a threshold, not "unset"
     if name == "lean":
-        return Profile("lean", embed or "bge-small", rerank=False, grounding_threshold=thr or 0.12)
-    return Profile("accuracy-max", embed or "bge-m3", rerank=True, grounding_threshold=thr or 0.30)
+        lean = 0.12 if thr is None else thr
+        return Profile("lean", embed or "bge-small", rerank=False, grounding_threshold=lean)
+    accurate = 0.30 if thr is None else thr
+    return Profile("accuracy-max", embed or "bge-m3", rerank=True, grounding_threshold=accurate)
