@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **P2** README: LongMemEval_S results for all 500 questions (session recall@5 0.947, turn recall@5 0.904, abstention refusal 1/30, p95 search latency 4.0 s), with the protocol and how to reproduce them.
 - **P2** `MEMTREE_THRESHOLD=0` is a threshold of 0 (refuse nothing); it used to be read as unset and fall back to the profile's 0.30 (or 0.12 for lean).
 - **P2** `scripts/bench.py --longmemeval FILE` runs the LongMemEval_S retrieval benchmark (decision 23): session and turn recall@1/5/10 over the answerable questions, refusal accuracy on the 30 abstention questions, the share wrongly refused, and p50/p95 search latency, as a Markdown table with the protocol it ran under. It never downloads anything or calls an LLM. With no flag the small bench is unchanged.
 - **P2** `memory_search` takes `compact`: one line per match (id, date, score and the first line, at most 160 characters), with full text through `memory_get`. The memory policy template asks hosts without capture hooks (Cursor, Codex, Gemini CLI) to `memory_add` each task's outcome, and to read `memory_core` first (decision 22).
