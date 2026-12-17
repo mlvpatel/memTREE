@@ -10,6 +10,7 @@ from memtree.cli import main
 from memtree.core import MemTree
 from memtree.embed import StubEmbedder
 from memtree.errors import EmbedderIdentityMismatchError, MemTreeError
+from memtree.llm import OllamaProvider
 from memtree.mcp_server import UNTRUSTED, handle
 from memtree.store import Store
 
@@ -442,3 +443,16 @@ def test_a_store_from_before_reflect_is_upgraded_so_older_code_refuses_it():
     with Store("rf_v1") as st:
         row = st.con.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
         assert row["value"] == "2"
+
+
+def test_a_local_reasoning_model_is_asked_not_to_think(monkeypatch):
+    """Thinking took a small local model past the 120 s timeout, and its group was skipped."""
+    sent = {}
+
+    def post(url, body, headers, timeout=120):
+        sent.update(body)
+        return {"message": {"content": "[]"}}
+
+    monkeypatch.setattr("memtree.llm._post", post)
+    assert OllamaProvider("qwen3.5:4b").generate("system", "user").text == "[]"
+    assert sent["think"] is False

@@ -80,6 +80,7 @@ class OllamaProvider(LLMProvider):
             {
                 "model": self.model,
                 "stream": False,
+                "think": False,  # a reasoning model would outlast the timeout
                 "messages": [
                     {"role": "system", "content": system},
                     {"role": "user", "content": user},

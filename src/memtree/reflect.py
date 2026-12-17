@@ -30,7 +30,7 @@ class Draft(NamedTuple):
 
 REFLECT_BATCH = 200  # memories a run takes; the next run goes on from there
 GROUP_MAX = 12
-GROUP_MIN_COSINE = 0.6  # ponytail: uncalibrated guess; tune on real stores
+GROUP_MIN_COSINE = 0.6  # ponytail: checked on one small set (decision 24); tune on real stores
 NOTE_CHARS = 1_000  # of each memory, as the LLM sees it
 MAX_OBSERVATIONS = 3  # a group
 OBSERVATION_CHARS = 2_000  # a conclusion, not a copy of the notes
