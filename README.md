@@ -271,6 +271,34 @@ memTREE ships **25 invariants**, each backed by a test, hook, or type check — 
 
 ---
 
+## Benchmark — LongMemEval_S, retrieval only
+
+All 500 questions of [LongMemEval](https://github.com/xiaowu0162/LongMemEval)'s main setting (about 40 sessions of chat history per question), measured on 2026-12-15 at commit `5cd5089`. Each question gets a fresh store holding its history, one memory per turn (a user message and the reply after it); the question is searched once, as of its date, with k = 10. No LLM is called at any point.
+
+| Metric | Value |
+|---|---|
+| Questions | 500 (470 answerable, 30 abstention) |
+| Session recall @1 / @5 / @10 | 0.904 / 0.947 / 0.953 |
+| Turn recall @1 / @5 / @10 | 0.666 / 0.904 / 0.932 |
+| Refusal accuracy (abstention questions) | 1/30 (3.3%) |
+| Wrongly refused (answerable questions) | 6/470 (1.3%) |
+| Search latency p50 / p95 | 1547 ms / 3983 ms |
+
+- **Recall** counts a question as found when a session (or turn) holding its evidence is among the top k; a refusal counts as a miss. This is the official retrieval scoring, which skips the abstention questions.
+- **Refusal** is memTREE's own addition. The threshold refuses on relevance, not on whether a question can be answered, and the abstention questions ask about things that sit close to real topics in the history, so memTREE returned matches for 29 of the 30. Deciding that those matches do not answer the question is left to the model reading them.
+- **Setup:** `bge-m3` embeddings, the `bge-reranker-v2-m3` reranker, threshold 0.30, on an 18-core Apple Silicon Mac with Python 3.14; 96,084 history turns embedded, 238 minutes in all. Latency is one search, reranking included.
+- **Reproduce** (about 4 hours; decision 23 in [memory/decisions.md](memory/decisions.md) has the full protocol):
+
+```bash
+uv sync --extra flag
+uv run hf download xiaowu0162/longmemeval-cleaned longmemeval_s_cleaned.json --repo-type dataset --local-dir data/longmemeval
+uv run python scripts/bench.py --longmemeval data/longmemeval/longmemeval_s_cleaned.json --out results.md
+```
+
+The data file's sha256 is `d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442`. `--limit 5` runs the first five questions as a quick check.
+
+---
+
 ## Project layout
 
 ```
