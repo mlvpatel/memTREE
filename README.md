@@ -42,6 +42,7 @@ memTREE borrows the best *permissively-licensed* parts of both (see [NOTICE](NOT
 - 🔌 **Cross-LLM / cross-IDE** — one MCP server + CLI. Claude writes it, Codex reads it, your terminal sees the same store.
 - 🛡️ **Secrets never persisted** — API keys, tokens, private keys, and credentialed URLs are redacted before write *and* before any LLM sees them. Names and emails stay (they are memory, not secrets).
 - 📝 **Capture and pins** — in Claude Code, hooks store each turn's prompt and reply word for word with no manual command, and pinned project rules load into every session (`memtree hooks`, `memory_core`).
+- 🔍 **Reflect** — with an LLM configured, `memory_reflect` draws observations from recent memories, each citing the memories it rests on; forgetting or purging a memory it was written from takes the observation with it.
 - 🧩 **Stdlib-first core** — zero runtime dependencies; real models (bge-m3, reranker, Ollama) are opt-in extras.
 
 ---
@@ -173,10 +174,11 @@ sequenceDiagram
 ```mermaid
 erDiagram
     memories ||--o{ history : "audited by"
+    memories ||--o{ grounds : "an observation rests on"
     memories {
         text id PK
         text project "isolation scope"
-        text tier "episodic|semantic|procedural|core"
+        text tier "episodic|semantic|procedural|core|observation"
         text text "verbatim"
         blob embedding "float32 vector"
         text model
@@ -193,10 +195,15 @@ erDiagram
         real invalid_at
         text source_id "links to a memory"
     }
+    grounds {
+        text obs_id "an observation"
+        text source_id "a memory the LLM was shown"
+        int  cited "1 if the observation cites it"
+    }
     history {
         text id PK
         text mid
-        text event "add|invalidate|restore|reembed|purge|edge_*"
+        text event "add|invalidate|restore|reembed|embed|purge|derive|edge_*"
         real ts
     }
 ```
@@ -226,12 +233,12 @@ Each project is a standalone `.db` with these tables + an FTS5 index. One `(mode
 **CLI** — every command takes `--project`:
 
 ```
-add · search · get · forget · reconcile · fact · recall · timeline · core · stats · reembed · checkpoint · new-db · up · mcp · hook · hooks
+add · search · get · forget · reconcile · reflect · fact · recall · timeline · core · stats · reembed · checkpoint · new-db · up · mcp · hook · hooks
 ```
 
 **MCP tools** (each opens only its project's DB):
 
-`memory_add` · `memory_search` · `memory_get` · `memory_forget` · `memory_reconcile` · `memory_fact` · `memory_recall` · `memory_timeline` · `memory_core` · `memory_stats` · `memory_checkpoint` · `memory_reembed`
+`memory_add` · `memory_search` · `memory_get` · `memory_forget` · `memory_reconcile` · `memory_fact` · `memory_recall` · `memory_timeline` · `memory_core` · `memory_reflect` · `memory_stats` · `memory_checkpoint` · `memory_reembed`
 
 See **[SETUP.md](SETUP.md)** for wiring memTREE into Claude Desktop, Codex, Cursor, VS Code, and Antigravity, and a drop-in [`templates/memory-policy.md`](templates/memory-policy.md) that makes any agent recall + record automatically.
 

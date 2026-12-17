@@ -129,10 +129,16 @@ _JSON_START = re.compile(r'[\[{](?=\s*[\[{"\]}])')  # not a "[1]" or "[sic]" in 
 
 
 def _facts_in(reply: object) -> Optional[list[dict]]:
-    """The facts in an LLM reply, however it wraps them (code fence, chat around it, an
-    object, reasoning before it); [] if it says there are none; None if it is anything
-    but ONE clear answer. Two lists, or one that was cut off, count as unclear on
-    purpose: using part of a reply would lose the rest of the note unnoticed."""
+    """The facts in an LLM reply; [] if it says there are none; None if unclear."""
+    answer = one_answer(reply)
+    return answer if answer is None or answer == [] else _as_facts(answer)
+
+
+def one_answer(reply: object) -> object:
+    """The JSON answer in an LLM reply, however it wraps it (code fence, chat around it,
+    reasoning before it); [] if it says there is nothing; None if it is anything but ONE
+    clear answer. Two lists, or one that was cut off, count as unclear on purpose: using
+    part of a reply would lose the rest unnoticed."""
     if not isinstance(reply, str):
         return None
     body = reply.rsplit("</think>", 1)[-1]
@@ -148,7 +154,7 @@ def _facts_in(reply: object) -> Optional[list[dict]]:
             return None
         if value != []:  # an empty list beside an answer is only a mention
             answers.append(value)
-    return _as_facts(answers[0]) if len(answers) == 1 else None
+    return answers[0] if len(answers) == 1 else None
 
 
 def _as_facts(answer: object) -> Optional[list[dict]]:

@@ -14,6 +14,7 @@ from .factory import make_embedder, make_llm, make_reranker, requested_reranker
 from .kg import KnowledgeGraph, kg_boost_fn
 from .llm import as_callable
 from .redact import redact, scrub_fact, scrub_warn
+from .reflect import Observation, reflect as _reflect
 from .retrieve import RetrievalResult, search
 from .schema import clock
 from .serialize import serialize
@@ -48,6 +49,8 @@ class MemTree:
         text = validate_text(text)
         if tier not in TIERS:
             raise MemTreeError(f"invalid tier {tier!r}; expected one of {TIERS}")
+        if tier == "observation":
+            raise MemTreeError("observations come from reflect, which records what each rests on")
         if tier == "core" and at is not None:
             # Backdated it would claim an older date; dated ahead it would count against
             # the limit while hidden from memory_core until it began (decision 21).
@@ -114,6 +117,18 @@ class MemTree:
     def core(self) -> list[Record]:
         """The pinned memories that hold now, oldest first (decision 21)."""
         return self.store.core()
+
+    def reflect(self, *, local_only: bool = False) -> list[Observation]:
+        """Draw observations from the memories added since the last run (decision 24).
+        With `local_only`, refuse an LLM off this machine: a run sends many memories."""
+        if self._llm is None:
+            raise MemTreeError("reflect needs an LLM: set MEMTREE_LLM (retrieval never does)")
+        if local_only and self._llm.is_external:
+            raise MemTreeError(
+                "reflect would send this project's stored memories off this machine, so only "
+                "its owner can start it: run `memtree reflect` in a terminal"
+            )
+        return _reflect(self.store, self.embedder, as_callable(self._llm))
 
     def forget(self, mid: Optional[str] = None, *, predicate: Optional[str] = None) -> bool:
         if predicate:
@@ -252,4 +267,6 @@ def _source(source: Optional[str]) -> Optional[str]:
         if not isinstance(source, str):
             raise MemTreeError(f"a source must be a string, got {type(source).__name__}")
         check_size(source, what="a source", hint="shorten it")
+        if source == "reflect":
+            raise MemTreeError("the source `reflect` is kept for observations; name another")
     return scrub_warn(source, label="source")

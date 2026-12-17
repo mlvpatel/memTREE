@@ -16,7 +16,7 @@ from typing import Optional
 
 from .errors import SchemaVersionError
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 # A now the store recorded may run this far ahead of the wall clock and still win: an
 # NTP step or a resumed VM. Further ahead, the clock was wrong when it was recorded.
@@ -24,7 +24,11 @@ CLOCK_STEP_BACK = 3600.0
 
 # target_version -> migrator. Bump SCHEMA_VERSION only when DDL actually changes;
 # an empty dict means older DBs without a matching step are refused.
-MIGRATIONS: dict[int, Callable[[sqlite3.Connection], None]] = {}
+MIGRATIONS: dict[int, Callable[[sqlite3.Connection], None]] = {
+    # `grounds` (decision 24): the DDL below has already created it. The bump is for older
+    # code, whose forget and purge would leave observations behind: it refuses the store.
+    2: lambda con: None,
+}
 
 DDL = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -34,7 +38,7 @@ CREATE TABLE IF NOT EXISTS meta (
 CREATE TABLE IF NOT EXISTS memories (
     id         TEXT PRIMARY KEY,
     project    TEXT NOT NULL,
-    tier       TEXT NOT NULL,            -- episodic | semantic | procedural | core
+    tier       TEXT NOT NULL,            -- episodic | semantic | procedural | core | observation
     text       TEXT NOT NULL,
     embedding  BLOB,                     -- float32 vector
     model      TEXT,
@@ -52,7 +56,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(mid UNINDEXED, text);
 CREATE TABLE IF NOT EXISTS history (
     id       TEXT PRIMARY KEY,
     mid      TEXT NOT NULL,
-    event    TEXT NOT NULL,              -- add | invalidate | restore | reembed | embed | purge | edge_add | edge_invalidate | edge_reopen | edge_link
+    event    TEXT NOT NULL,              -- add | invalidate | restore | reembed | embed | purge | edge_add | edge_invalidate | edge_reopen | edge_link | derive
     old_text TEXT,
     new_text TEXT,
     ts       REAL NOT NULL
@@ -67,6 +71,14 @@ CREATE TABLE IF NOT EXISTS edges (
     source_id  TEXT,
     PRIMARY KEY (subject, predicate, object, valid_from)
 );
+-- An observation and every memory the LLM was shown when it wrote it (decision 24).
+CREATE TABLE IF NOT EXISTS grounds (
+    obs_id    TEXT NOT NULL,
+    source_id TEXT NOT NULL,
+    cited     INTEGER NOT NULL,          -- 1: the observation cites it; 0: only shown
+    PRIMARY KEY (obs_id, source_id)
+);
+CREATE INDEX IF NOT EXISTS idx_grounds_source ON grounds(source_id);
 """
 
 
