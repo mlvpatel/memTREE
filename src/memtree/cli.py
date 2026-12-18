@@ -17,6 +17,7 @@ from .core import MemTree
 from .errors import MemTreeError
 from .schema import clock
 from .redact import scrub_fact
+from .reflect import describe, describe_grounds
 from .serialize import format_core
 from .store import TIERS, Store
 
@@ -57,6 +58,7 @@ def _build_parser() -> argparse.ArgumentParser:
     rc = sub.add_parser("reconcile")
     with_project(rc)
     rc.add_argument("observation")
+    with_project(sub.add_parser("reflect", help="draw observations from recent memories (LLM)"))
     sub.add_parser("core", help="list the pinned project rules").add_argument(
         "--project", required=True
     )
@@ -176,7 +178,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                     print(f"  id={r.id} source={src} valid_from={r.valid_from:.0f}")
         elif args.cmd == "get":
             got = mt.get(args.id)
-            print(got.text if got else "(not found)")
+            print(describe_grounds(*mt.store.grounds(got.id)) + got.text if got else "(not found)")
         elif args.cmd == "forget":
             if args.predicate:
                 ok = mt.forget(predicate=args.predicate)
@@ -189,12 +191,15 @@ def main(argv: Optional[list[str]] = None) -> int:
             if not args.yes:
                 raise MemTreeError(
                     f"purge removes {args.id} for good (no supersede, no undo), with every "
-                    "identical copy of its text and the facts it states; re-run with --yes"
+                    "identical copy of its text, the facts it states and the observations "
+                    "drawn from them; re-run with --yes"
                 )
             print("purged" if mt.purge(args.id) else "(not found)")
         elif args.cmd == "reconcile":
             ids = mt.reconcile(args.observation)
             print("\n".join(ids) if ids else "(nothing stored: the LLM found no lasting facts)")
+        elif args.cmd == "reflect":
+            print(describe(mt.reflect()))
         elif args.cmd == "fact":
             mt.set_fact(args.subject, args.predicate, args.obj, at=args.at, source=args.source)
             s, p, o = scrub_fact(args.subject, args.predicate, args.obj)

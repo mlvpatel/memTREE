@@ -87,7 +87,7 @@ def _to_record(row: sqlite3.Row, score: float = 0.0) -> Record:
     )
 
 
-TIERS = ("episodic", "semantic", "procedural", "core")
+TIERS = ("episodic", "semantic", "procedural", "core", "observation")
 # Pinned (`core`) memories load into every session, so their current total is capped
 # (decision 21): about 1k tokens.
 CORE_LIMIT = 4_000
@@ -138,6 +138,7 @@ def retire_memory(con: sqlite3.Connection, mid: str, at: float) -> bool:
         "INSERT INTO history(id,mid,event,old_text,new_text,ts) VALUES(?,?,?,?,?,?)",
         (uuid.uuid4().hex, mid, "invalidate", None, None, at),
     )
+    _end_observations(con, mid, at)
     return True
 
 
@@ -153,7 +154,18 @@ def cut_memory_short(con: sqlite3.Connection, mid: str, at: float) -> bool:
         "INSERT INTO history(id,mid,event,old_text,new_text,ts) VALUES(?,?,?,?,?,?)",
         (uuid.uuid4().hex, mid, "invalidate", None, json.dumps({"was": was["invalid_at"]}), at),
     )
+    _end_observations(con, mid, at)
     return True
+
+
+def _end_observations(con: sqlite3.Connection, mid: str, at: float) -> None:
+    """A conclusion outlives none of its grounds: each observation the LLM wrote with
+    `mid` in front of it, cited or not, ends at `at` too, if it held later (decision 24).
+    Caller owns the transaction."""
+    drawn = con.execute("SELECT obs_id FROM grounds WHERE source_id=?", (mid,)).fetchall()
+    for (obs,) in drawn:
+        if not retire_memory(con, obs, at):
+            cut_memory_short(con, obs, at)
 
 
 def extend_memory(con: sqlite3.Connection, mid: str, since: float, end: Optional[float]) -> None:
@@ -385,6 +397,15 @@ class Store:
         row = self.con.execute("SELECT 1 FROM meta WHERE key=?", (f"folder:{folder}",))
         return row.fetchone() is not None
 
+    def grounds(self, mid: str) -> tuple[list[str], list[str]]:
+        """The memories an observation cites, and the others the LLM was shown with them.
+        Both empty for any other memory."""
+        rows = self.con.execute(
+            "SELECT source_id, cited FROM grounds WHERE obs_id=? ORDER BY rowid", (mid,)
+        ).fetchall()
+        cited = [r["source_id"] for r in rows if r["cited"]]
+        return cited, [r["source_id"] for r in rows if not r["cited"]]
+
     def core(self) -> list[Record]:
         """The pins that hold now, oldest first (decision 21)."""
         clause, params = self._valid_clause(None)
@@ -422,7 +443,8 @@ class Store:
         the text lives in more places than the row: the FTS index, the history
         bodies, the facts this memory states, and other memories with the same
         text or stating the same fact (one that was true twice has two, and search
-        shows only the current one). All of it goes, and citations of it are
+        shows only the current one), and observations drawn from any of them, which may
+        repeat it (decision 24). All of it goes, and citations of it are
         cleared; the audit trail stays as content-free tombstones (sha256), and
         checkpoint + VACUUM rewrite the file so the freed pages cannot be read
         back. Other facts about the same subject are untouched.
@@ -457,11 +479,18 @@ class Store:
                     tuple(fact),
                 )
                 doomed = {**doomed, **{r["id"]: r["text"] for r in stating}}
+            drawn = self.con.execute(  # they may repeat it (decision 24)
+                "SELECT id, text FROM memories WHERE id IN (SELECT obs_id FROM grounds"
+                " WHERE source_id IN (SELECT value FROM json_each(?)))",
+                (json.dumps(list(doomed)),),
+            )
+            doomed = {**doomed, **{r["id"]: r["text"] for r in drawn}}
             for copy, text in doomed.items():
                 self.con.execute("DELETE FROM memories WHERE id=?", (copy,))
                 self.con.execute("DELETE FROM memories_fts WHERE mid=?", (copy,))
                 self.con.execute("UPDATE edges SET source_id=NULL WHERE source_id=?", (copy,))
                 self.con.execute("UPDATE memories SET source=NULL WHERE source=?", (copy,))
+                self.con.execute("DELETE FROM grounds WHERE ? IN (obs_id, source_id)", (copy,))
                 self.con.execute(
                     "UPDATE history SET old_text=NULL, new_text=NULL WHERE mid=?", (copy,)
                 )

@@ -16,6 +16,7 @@ from .errors import CrossProjectAccessError, MemTreeError
 from .factory import make_embedder, make_llm, make_reranker
 from .project import host_project
 from .redact import scrub_fact
+from .reflect import describe, describe_grounds
 from .serialize import format_compact, format_core
 from .store import Store
 
@@ -92,6 +93,13 @@ TOOLS = [
         "memory_core",
         "Pinned project rules: the core memories every session loads. Pin one with "
         "memory_add tier=core; unpin with memory_forget",
+        {},
+        [],
+    ),
+    (
+        "memory_reflect",
+        "Draw observations from the memories added since the last reflect (needs a local "
+        "MEMTREE_LLM); each cites the memories it rests on, listed by memory_get",
         {},
         [],
     ),
@@ -240,7 +248,10 @@ def _call(name: str, args: dict) -> dict:
             return _text(UNTRUSTED + mt.serialize(res.records))
         if name == "memory_get":
             r = mt.get(args.get("id", ""))
-            return _text(UNTRUSTED + r.text if r else "(not found)")
+            if r is None:
+                return _text("(not found)")
+            # Only ids we wrote, so it stays outside the data frame (R4)
+            return _text(describe_grounds(*mt.store.grounds(r.id)) + UNTRUSTED + r.text)
         if name == "memory_forget":
             pred = args.get("predicate")
             mid = args.get("id")
@@ -278,6 +289,8 @@ def _call(name: str, args: dict) -> dict:
             return _text(UNTRUSTED + json.dumps([{k: f[k] for k in _FACT_KEYS} for f in rows]))
         if name == "memory_core":
             return _text(format_core(mt.core()))  # rules, not data (decision 21)
+        if name == "memory_reflect":
+            return _text(describe(mt.reflect(local_only=True)))
         if name == "memory_stats":
             return _text(json.dumps(mt.stats()))
         if name == "memory_checkpoint":
