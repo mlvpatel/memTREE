@@ -34,7 +34,18 @@ def run(event: str, raw: str) -> str:
         data = json.loads(raw)
         if not isinstance(data, dict):
             raise MemTreeError("the hook input is not a JSON object")
-        with Store(_project(data)) as store:
+        project = _project(data)
+        if not project_db_path(project).exists():
+            # Hooks run in every folder: only a store something else made (a memtree
+            # tool call, `memtree new-db`) is captured into, never one for an untrusted
+            # clone or ~/Downloads (decision 29).
+            print(
+                f"memtree hook {event}: no store {project!r} yet, nothing captured "
+                f"(`memtree new-db --project {project}` starts one)",
+                file=sys.stderr,
+            )
+            return ""
+        with Store(project) as store:
             return _handle(store, event, data)
     except Exception as e:  # noqa: BLE001 — see the docstring
         print(f"memtree hook {event}: {type(e).__name__}: {e}", file=sys.stderr)
