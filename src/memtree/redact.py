@@ -25,7 +25,7 @@ _BREAK = r"(?:\\[rn]|[\r\n])"
 # The first separator of a run: a run is tried once, not from each of its characters.
 _RUN_START = rf"(?<!{_SEP_CHAR})(?<!\\[rn])"
 
-_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+_KEY_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     # A whole key. Each header looks only as far as the next one, so a run of headers
     # with no footer stays linear.
     ("private_key", re.compile(rf"{_BEGIN}(?:(?!-----BEGIN ).)*?{_END}", re.DOTALL)),
@@ -35,16 +35,26 @@ _PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     # text; a footer after key body, or starting a line, is masked from the start. A
     # header or footer only mentioned in prose is kept.
     ("private_key", re.compile(rf"{_BEGIN}{_SEP}*+(?:Proc-Type:|{_B64}{{16}}).*", re.DOTALL)),
-    (
-        "private_key",
-        re.compile(
-            rf"\A.*(?:{_B64}{{16}}{_SEP}*+(?:{_B64}{{1,15}}{_SEP}*+)?"
-            rf"|{_RUN_START}(?={_SEP}*?{_BREAK}){_SEP}*+){_END}",
-            re.DOTALL,
-        ),
-    ),
+]
+# The other half: a footer after key body, or starting a line, is masked from the start
+# of the text (`_footer_half`). Only a short window before each footer is checked: the
+# separators between a key's lines are a few characters, and a run of `+` (body and
+# separator at once) made the old `\A.*` pattern try every position of the text.
+_END_RE = re.compile(_END)
+_KEY_TAIL = re.compile(
+    rf"(?:{_B64}{{16}}{_SEP}{{0,64}}+(?:{_B64}{{1,15}}+{_SEP}{{0,64}}+)?"
+    rf"|{_RUN_START}(?={_SEP}*?{_BREAK}){_SEP}{{0,64}}+)\Z"
+)
+_TAIL_REACH = 160  # the longest tail `_KEY_TAIL` matches
+_FOOTERS_CHECKED = 16  # from the last: more is a crafted text, not a pasted key
+
+_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     # A real key's body has a digit or a capital somewhere; `sk-learn-notes` has neither.
-    ("api_key", re.compile(r"\bsk-(?:ant-)?(?=[a-z_\-]*+[A-Z0-9])[A-Za-z0-9_\-]{16,}\b")),
+    # Tried only where a token starts, so `sk-sk-sk-...` is scanned once, not per `sk-`.
+    (
+        "api_key",
+        re.compile(r"(?<![A-Za-z0-9_\-])sk-(?:ant-)?(?=[a-z_\-]*+[A-Z0-9])[A-Za-z0-9_\-]{16,}\b"),
+    ),
     ("stripe_key", re.compile(r"\b[sr]k_(?:live|test)_[A-Za-z0-9]{8,}\b")),
     ("google_key", re.compile(r"\bAIza[0-9A-Za-z_\-]{35}\b")),
     ("google_oauth", re.compile(r"\bya29\.[A-Za-z0-9_\-]{20,}")),
@@ -209,6 +219,16 @@ _RULES: list[tuple[re.Pattern[str], str, Callable[[re.Match[str]], Optional[str]
 ]
 
 
+def _footer_half(text: str) -> Optional[int]:
+    """Where a key's second half ends: the last footer that follows key body or starts a
+    line, as a key split across two notes leaves it. None when there is none."""
+    footers = list(_END_RE.finditer(text))[-_FOOTERS_CHECKED:]
+    for m in reversed(footers):
+        if _KEY_TAIL.search(text, max(0, m.start() - _TAIL_REACH), m.start()):
+            return m.end()
+    return None
+
+
 def redact(text: str) -> tuple[str, list[str]]:
     """Return (clean_text, kinds_found). kinds_found is empty when nothing matched."""
     found: list[str] = []
@@ -224,6 +244,12 @@ def redact(text: str) -> tuple[str, list[str]]:
         return pat.sub(repl, out)
 
     out = text
+    for kind, pat in _KEY_PATTERNS:
+        out = apply(pat, kind, functools.partial(_vendor, kind))
+    end = _footer_half(out)
+    if end is not None:
+        found.append("private_key")
+        out = _MASK + out[end:]
     for kind, pat in _PATTERNS:
         out = apply(pat, kind, functools.partial(_vendor, kind))
     for pat, kind, fn in _RULES:

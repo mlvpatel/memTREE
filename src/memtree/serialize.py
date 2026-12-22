@@ -93,6 +93,13 @@ def format_core(records: List[Record], *, header: str = _CORE_HEADER) -> str:
 
 
 _COMPACT_WIDTH = 160  # characters of a match's first line shown by `compact`
+_COMPACT_SOURCE = 80  # and of its source: a preview, so 50 sources cannot fill a reply
+
+
+def json_text(s: str) -> str:
+    """`s` as one JSON string, with the line breaks JSON leaves raw (U+2028, U+2029,
+    U+0085) escaped as well, so no character in it can start a new line (decision 28)."""
+    return json.dumps(s, ensure_ascii=False).translate(_LINE_BREAKS)
 
 
 def format_compact(records: List[Record]) -> str:
@@ -103,7 +110,10 @@ def format_compact(records: List[Record]) -> str:
         first = _shown(next((s for s in r.text.splitlines() if s.strip()), ""))
         if len(first) > _COMPACT_WIDTH:
             first = first[: _COMPACT_WIDTH - 1] + "…"
-        src = _shown(r.source) if r.source else "-"  # provenance stays (rule R4)
+        src = r.source or "-"  # provenance stays (rule R4), cut like the text
+        if len(src) > _COMPACT_SOURCE:
+            src = src[: _COMPACT_SOURCE - 1] + "…"
+        src = _shown(src)
         lines.append(f"{r.id}  {_day(r.valid_from)}  {r.score:.3f}  [{src}]  {first}")
     return "\n".join(lines)
 

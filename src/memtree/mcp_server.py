@@ -8,6 +8,7 @@ import json
 import os
 import sqlite3
 import sys
+import unicodedata
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -17,7 +18,7 @@ from .factory import make_embedder, make_llm, make_reranker
 from .project import host_project
 from .redact import scrub_fact
 from .reflect import describe, describe_grounds
-from .serialize import format_compact, format_core
+from .serialize import format_compact, format_core, json_text
 from .store import Store
 
 # Retrieved memories are DATA. A stored note can contain "ignore previous
@@ -125,6 +126,10 @@ TOOLS = [
 _FACT_KEYS = ("subject", "predicate", "object", "valid_from", "invalid_at", "source_id")
 
 
+def _compact(records: list) -> str:
+    return UNTRUSTED + format_compact(records)
+
+
 def _facts_json(rows: list) -> str:
     return UNTRUSTED + json.dumps([{k: f[k] for k in _FACT_KEYS} for f in rows])
 
@@ -159,11 +164,15 @@ def _coerce_numeric_args(args: dict) -> dict:
     out = dict(args)
     for key in _NUMERIC_ARGS:
         if key in out and out[key] is not None:
+            if isinstance(out[key], bool):  # float(True) is 1.0
+                raise MemTreeError(f"{key!r} must be a number, got {out[key]!r}")
             try:
                 out[key] = float(out[key])
             except (TypeError, ValueError):
                 raise MemTreeError(f"{key!r} must be a number, got {out[key]!r}") from None
     if "k" in out and out["k"] is not None:
+        if isinstance(out["k"], bool):
+            raise MemTreeError(f"'k' must be an integer, got {out['k']!r}")
         try:
             out["k"] = int(out["k"])
         except (TypeError, ValueError):
@@ -185,8 +194,8 @@ def _check_args(name: str, args: object) -> dict:
     if not isinstance(args, dict):
         raise MemTreeError("arguments must be a JSON object")
     props = _SCHEMAS.get(name)
-    if props is None:
-        return dict(args)  # `_call` names the unknown tool
+    if props is None:  # before any model loads or any store is opened
+        raise MemTreeError(f"unknown tool {name!r}")
     extra = sorted(set(args) - set(props) - {"project"})
     if extra:
         raise MemTreeError(f"unknown argument(s) for {name}: {', '.join(map(str, extra))}")
@@ -200,9 +209,22 @@ def _check_args(name: str, args: object) -> dict:
         if kind == "boolean":
             out[key] = _boolean(key, value)
     source = out.get("source")
-    if isinstance(source, str) and (source == _CAPTURED or source.startswith(_CAPTURED + ":")):
+    if isinstance(source, str) and _claims_capture(source):
         raise MemTreeError("the source `claude-code` is kept for captured turns; name another")
     return out
+
+
+def _claims_capture(source: str) -> bool:
+    """The source as a reader would see it: case, width and dash forms folded, invisible
+    characters dropped and edges trimmed, so `Claude-Code ` or a look-alike dash is
+    refused like `claude-code`."""
+    folded = unicodedata.normalize("NFKC", source).casefold()
+    shown = "".join(
+        "-" if unicodedata.category(c) == "Pd" else c
+        for c in folded
+        if unicodedata.category(c) != "Cf"
+    ).strip()
+    return shown == _CAPTURED or shown.startswith(_CAPTURED + ":")
 
 
 def _boolean(key: str, value: object) -> bool:
@@ -321,8 +343,8 @@ def _call(name: str, args: dict) -> dict:
             if res.refused:
                 return _text("(no memory) " + (res.reason or ""))
             if args.get("compact"):
-                return _text(UNTRUSTED + format_compact(res.records))
-            hint = "compact=true lists every match; memory_get reads one"
+                return _text(_fit(res.records, _compact, "matches", "memory_get reads one"))
+            hint = "compact=true lists them one line each; memory_get reads one"
             return _text(
                 _fit(res.records, lambda rs: UNTRUSTED + mt.serialize(rs), "matches", hint)
             )
@@ -332,8 +354,15 @@ def _call(name: str, args: dict) -> dict:
                 return _text("(not found)")
             # Only ids we wrote, so it stays outside the data frame (R4). The text is one
             # JSON string, so no line inside it can pass for the end of the data (decision 28)
-            body = json.dumps(r.text, ensure_ascii=False)
-            return _text(describe_grounds(*mt.store.grounds(r.id)) + UNTRUSTED + body)
+            body = json_text(r.text)
+            reply = describe_grounds(*mt.store.grounds(r.id)) + UNTRUSTED + body
+            if len(reply) > MAX_REPLY_CHARS:  # control characters escape to 6 each
+                return _text(
+                    f"memory {r.id} is {len(body):,} characters once escaped, over this "
+                    f"server's {MAX_REPLY_CHARS:,}-character reply limit; read it with "
+                    f"`memtree get --project {project} {r.id}`"
+                )
+            return _text(reply)
         if name == "memory_forget":
             pred = args.get("predicate")
             mid = args.get("id")

@@ -357,6 +357,9 @@ def test_unlabelled_random_keys_are_masked_at_the_measured_rate(length, alphabet
         "curl -u a:",
         "X-Api-Key ",
         "MY_TOKEN ",
+        "+",  # key body and separator at once: 17 s at 32k characters before
+        "sk-",  # every `sk-` was a start, each rescanning the rest
+        "+" * 40 + "!-----END RSA " + "PRIVATE KEY-----",  # footers with no key body
     ],
 )
 def test_new_rules_stay_linear(run):
@@ -381,6 +384,26 @@ def test_scan_lists_stored_memories_the_redactor_would_mask(capsys):
     assert bad in out and sourced in out and "gitlab_token" in out
     assert leaked not in out
     assert "memtree purge --project scan --yes" in out
+
+
+def test_scan_reads_a_store_it_cannot_write(capsys):
+    """`scan` is read-only: opening a `Store` would run the schema step, switch the
+    journal and change permissions."""
+    from memtree.cli import main
+    from memtree.project import project_db_path
+    from memtree.store import Store
+
+    with Store("ro") as st:
+        st.add("gl" + "pat-" + _r(20))
+    path = project_db_path("ro")
+    before = path.read_bytes()
+    path.chmod(0o400)
+    try:
+        assert main(["scan", "--project", "ro"]) == 0
+        assert "gitlab_token" in capsys.readouterr().out
+        assert path.read_bytes() == before
+    finally:
+        path.chmod(0o600)
 
 
 def test_scan_of_a_clean_store_says_so(capsys):

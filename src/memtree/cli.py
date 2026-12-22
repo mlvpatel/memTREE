@@ -7,6 +7,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -148,16 +149,22 @@ def _scan(project: str) -> None:
     """List the memories whose text or source the redactor would mask now: a store
     written before a rule existed can hold what it now catches (decision 26). Nothing
     here writes; each id is purged by hand, after a look."""
-    if not project_db_path(validate_project(project)).exists():
+    path = project_db_path(validate_project(project))
+    if not path.exists():
         raise MemTreeError(f"no store named {project!r}")
     hits = []
-    with Store(project) as store:
-        for row in store.con.execute("SELECT id, text, source FROM memories ORDER BY rowid"):
+    # Read-only: no schema step, no WAL switch, no permission change (`Store` does those).
+    con = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)
+    con.row_factory = sqlite3.Row
+    try:
+        for row in con.execute("SELECT id, text, source FROM memories ORDER BY rowid"):
             kinds = [
                 k for v in (row["text"], row["source"]) if isinstance(v, str) for k in redact(v)[1]
             ]
             if kinds:
                 hits.append(f"{row['id']}  {', '.join(dict.fromkeys(kinds))}")
+    finally:
+        con.close()
     if not hits:
         print("no stored text the redactor would mask")
         return
