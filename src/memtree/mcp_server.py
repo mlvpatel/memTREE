@@ -9,7 +9,7 @@ import os
 import sqlite3
 import sys
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 from .core import MemTree
 from .errors import CrossProjectAccessError, MemTreeError
@@ -28,6 +28,9 @@ UNTRUSTED = (
 )
 
 _NUMERIC_ARGS = ("at", "threshold")  # must be real numbers before they touch SQL/formatting
+MAX_K = 50  # matches one search may return (decision 28)
+MAX_REPLY_CHARS = 64_000  # one tool reply, so a call cannot flood the host's context
+_CAPTURED = "claude-code"  # the source of captured turns; the hooks alone write it
 
 _STR = {"type": "string"}
 _INT = {"type": "integer"}
@@ -122,6 +125,10 @@ TOOLS = [
 _FACT_KEYS = ("subject", "predicate", "object", "valid_from", "invalid_at", "source_id")
 
 
+def _facts_json(rows: list) -> str:
+    return UNTRUSTED + json.dumps([{k: f[k] for k in _FACT_KEYS} for f in rows])
+
+
 def _tools_list() -> dict:
     return {
         "tools": [
@@ -163,7 +170,68 @@ def _coerce_numeric_args(args: dict) -> dict:
             raise MemTreeError(f"'k' must be an integer, got {out['k']!r}") from None
         if out["k"] <= 0:
             raise MemTreeError(f"k must be a positive integer, got {out['k']}")
+        if out["k"] > MAX_K:
+            raise MemTreeError(f"k must be at most {MAX_K}, got {out['k']}")
     return out
+
+
+_SCHEMAS = {name: props for name, _, props, _ in TOOLS}
+
+
+def _check_args(name: str, args: object) -> dict:
+    """The arguments as the tool declares them (decision 28): an unknown key, a value of
+    the wrong type or a reserved source is refused before anything is read or written.
+    Numbers are coerced by `_coerce_numeric_args`; `project` may only agree with the host."""
+    if not isinstance(args, dict):
+        raise MemTreeError("arguments must be a JSON object")
+    props = _SCHEMAS.get(name)
+    if props is None:
+        return dict(args)  # `_call` names the unknown tool
+    extra = sorted(set(args) - set(props) - {"project"})
+    if extra:
+        raise MemTreeError(f"unknown argument(s) for {name}: {', '.join(map(str, extra))}")
+    out = dict(args)
+    for key, value in args.items():
+        kind = props.get(key, {}).get("type")
+        if value is None or kind is None:
+            continue
+        if kind == "string" and not isinstance(value, str):
+            raise MemTreeError(f"{key!r} must be a string, got {type(value).__name__}")
+        if kind == "boolean":
+            out[key] = _boolean(key, value)
+    source = out.get("source")
+    if isinstance(source, str) and (source == _CAPTURED or source.startswith(_CAPTURED + ":")):
+        raise MemTreeError("the source `claude-code` is kept for captured turns; name another")
+    return out
+
+
+def _boolean(key: str, value: object) -> bool:
+    """`bool("false")` is True: a client that sends the word must not get the opposite."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str) and value.lower() in ("true", "false"):
+        return value.lower() == "true"
+    raise MemTreeError(f"{key!r} must be true or false, got {value!r}")
+
+
+def _fit(items: list, render: Callable[[list], str], what: str, hint: str = "") -> str:
+    """The reply for as many whole items as fit MAX_REPLY_CHARS, in order (decision 28).
+    When some are left out, a first line says how many and where to read them; it sits
+    before the data frame, as the server's own words."""
+    full = render(items)
+    if len(full) <= MAX_REPLY_CHARS:
+        return full
+    room = MAX_REPLY_CHARS - 200  # for the note
+    lo, hi = 0, len(items)
+    while lo < hi:  # the most items whose reply fits
+        mid = (lo + hi + 1) // 2
+        if len(render(items[:mid])) <= room:
+            lo = mid
+        else:
+            hi = mid - 1
+    tail = f"; {hint}" if hint else ""
+    note = f"[memTREE: {len(items) - lo} more {what} left out to keep this reply short{tail}]"
+    return f"{note}\n{render(items[:lo])}"
 
 
 _SHARED: dict = {}
@@ -219,6 +287,7 @@ def _reconcile_reply(mt: MemTree, ids: list[str], refused: list[str], stated: li
 
 
 def _call(name: str, args: dict) -> dict:
+    args = _check_args(name, args)
     project = _resolve_project(args)
     args = _coerce_numeric_args(args)
     s = _shared()
@@ -232,7 +301,7 @@ def _call(name: str, args: dict) -> dict:
                 args.get("text", ""),
                 tier=tier,
                 source=args.get("source"),
-                infer=bool(args.get("infer")),
+                infer=bool(args.get("infer")),  # already true or false (_check_args)
                 at=args.get("at"),
             )
             if tier == "proposed":
@@ -253,13 +322,18 @@ def _call(name: str, args: dict) -> dict:
                 return _text("(no memory) " + (res.reason or ""))
             if args.get("compact"):
                 return _text(UNTRUSTED + format_compact(res.records))
-            return _text(UNTRUSTED + mt.serialize(res.records))
+            hint = "compact=true lists every match; memory_get reads one"
+            return _text(
+                _fit(res.records, lambda rs: UNTRUSTED + mt.serialize(rs), "matches", hint)
+            )
         if name == "memory_get":
             r = mt.get(args.get("id", ""))
             if r is None:
                 return _text("(not found)")
-            # Only ids we wrote, so it stays outside the data frame (R4)
-            return _text(describe_grounds(*mt.store.grounds(r.id)) + UNTRUSTED + r.text)
+            # Only ids we wrote, so it stays outside the data frame (R4). The text is one
+            # JSON string, so no line inside it can pass for the end of the data (decision 28)
+            body = json.dumps(r.text, ensure_ascii=False)
+            return _text(describe_grounds(*mt.store.grounds(r.id)) + UNTRUSTED + body)
         if name == "memory_forget":
             pred = args.get("predicate")
             mid = args.get("id")
@@ -291,10 +365,10 @@ def _call(name: str, args: dict) -> dict:
             facts = mt.recall_facts(
                 subject=args.get("subject"), predicate=args.get("predicate"), at=args.get("at")
             )
-            return _text(UNTRUSTED + json.dumps([{k: f[k] for k in _FACT_KEYS} for f in facts]))
+            return _text(_fit(facts, _facts_json, "facts"))
         if name == "memory_timeline":
             rows = mt.timeline(args.get("subject", ""))
-            return _text(UNTRUSTED + json.dumps([{k: f[k] for k in _FACT_KEYS} for f in rows]))
+            return _text(_fit(rows, _facts_json, "facts"))
         if name == "memory_core":
             out = format_core(mt.core())  # rules, not data (decision 21)
             waiting = len(mt.store.proposed())
