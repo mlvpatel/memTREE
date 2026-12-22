@@ -51,11 +51,11 @@ class MemTree:
             raise MemTreeError(f"invalid tier {tier!r}; expected one of {TIERS}")
         if tier == "observation":
             raise MemTreeError("observations come from reflect, which records what each rests on")
-        if tier == "core" and at is not None:
+        if tier in ("core", "proposed") and at is not None:
             # Backdated it would claim an older date; dated ahead it would count against
             # the limit while hidden from memory_core until it began (decision 21).
             raise MemTreeError("a pin holds from now: `at` cannot date one")
-        if tier == "core" and infer:
+        if tier in ("core", "proposed") and infer:
             raise MemTreeError("a pin is stored as written: `infer` does not apply to it")
         text, secrets = redact(text)  # P5: scrub credentials before persist AND before any LLM
         check_size(text, hint="split it into several memories")

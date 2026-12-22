@@ -74,12 +74,16 @@ def serialize(records: List[Record], *, prefer_toon: bool = True) -> str:
     return to_json(records)
 
 
-def format_core(records: List[Record]) -> str:
+_CORE_HEADER = "Pinned project rules (memTREE core memory; forget a pin by its id):"
+
+
+def format_core(records: List[Record], *, header: str = _CORE_HEADER) -> str:
     """Pins as the project's rules (decision 21): not framed as data, but each with its
-    id, date and source, so a pin nobody meant to make is visible and can be forgotten."""
+    id, date and source, so a pin nobody meant to make is visible and can be forgotten.
+    The same escaped lines list proposed pins for the user (decision 27)."""
     if not records:
         return "(no pinned memories)"
-    lines = ["Pinned project rules (memTREE core memory; forget a pin by its id):"]
+    lines = [header]
     for r in records:
         day = datetime.fromtimestamp(r.valid_from, tz=timezone.utc).date().isoformat()
         src = f", source {_shown(r.source)}" if r.source else ""

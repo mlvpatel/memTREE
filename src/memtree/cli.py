@@ -61,9 +61,9 @@ def _build_parser() -> argparse.ArgumentParser:
     with_project(rc)
     rc.add_argument("observation")
     with_project(sub.add_parser("reflect", help="draw observations from recent memories (LLM)"))
-    sub.add_parser("core", help="list the pinned project rules").add_argument(
-        "--project", required=True
-    )
+    co = sub.add_parser("core", help="list the pinned project rules and proposed pins")
+    co.add_argument("--project", required=True)
+    co.add_argument("--approve", metavar="ID", help="make a proposed pin a pin (decision 27)")
     sub.add_parser("stats").add_argument("--project", required=True)
     sub.add_parser(
         "scan", help="list stored memories the redactor would now mask (read-only)"
@@ -201,10 +201,24 @@ def main(argv: Optional[list[str]] = None) -> int:
             print(f"memtree: {e}", file=sys.stderr)
             return 1
         return 0
-    if args.cmd == "core":  # a plain read: no model to load
+    if args.cmd == "core":  # a read or an approval: no model to load
         try:
             with Store(args.project) as store:
+                if args.approve:
+                    print(store.approve_pin(args.approve))
+                    return 0
                 print(format_core(store.core()))
+                proposals = store.proposed()
+                if proposals:
+                    approve = f"memtree core --project {args.project} --approve <id>"
+                    print()
+                    print(
+                        format_core(
+                            proposals,
+                            header=f"Proposed pins, NOT loaded until you approve one ({approve};"
+                            " `memtree forget` withdraws it):",
+                        )
+                    )
         except MemTreeError as e:
             print(f"memtree: {e}", file=sys.stderr)
             return 1

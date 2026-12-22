@@ -38,7 +38,8 @@ _NUM = {"type": "number"}
 TOOLS = [
     (
         "memory_add",
-        "Add a memory to a project",
+        "Add a memory to a project. tier=core proposes a pin: it loads into sessions only "
+        "once the user approves it",
         {"text": _STR, "tier": _STR, "source": _STR, "infer": _BOOL, "at": _NUM},
         ["text"],
     ),
@@ -91,8 +92,8 @@ TOOLS = [
     ),
     (
         "memory_core",
-        "Pinned project rules: the core memories every session loads. Pin one with "
-        "memory_add tier=core; unpin with memory_forget",
+        "Pinned project rules: the core memories every session loads. memory_add tier=core "
+        "proposes one, which only the user can approve; unpin with memory_forget",
         {},
         [],
     ),
@@ -192,6 +193,10 @@ def _resolve_project(args: dict) -> str:
     return project
 
 
+def _approve(project: str) -> str:
+    return f"memtree core --project {project} --approve <id>"
+
+
 def _reconcile_reply(mt: MemTree, ids: list[str], refused: list[str], stated: list[str]) -> str:
     """One line per outcome, each with its own ids, and one per refusal, naming its note:
     a reply that named only one outcome hid the rest, refusals and their hints included.
@@ -220,17 +225,20 @@ def _call(name: str, args: dict) -> dict:
     mt = MemTree(project, embedder=s["embedder"], llm=s["llm"], reranker=s["reranker"])
     try:
         if name == "memory_add":
+            tier = args.get("tier") or "episodic"
+            if tier == "core":
+                tier = "proposed"  # a model may only propose a pin (decision 27)
             ids = mt.add(
                 args.get("text", ""),
-                tier=args.get("tier", "episodic"),
+                tier=tier,
                 source=args.get("source"),
                 infer=bool(args.get("infer")),
                 at=args.get("at"),
             )
-            if args.get("tier") == "core":
+            if tier == "proposed":
                 return _text(
-                    f"pinned {len(ids)}: {','.join(ids)} (loads into every session as a "
-                    "project rule; memory_forget the id to unpin)"
+                    f"proposed {len(ids)} pin(s): {','.join(ids)} — not loaded into any session "
+                    f"until the user runs `{_approve(project)}`; memory_forget withdraws it"
                 )
             return _text(f"added {len(ids)}: {','.join(ids)}")
         if name == "memory_search":
@@ -288,7 +296,14 @@ def _call(name: str, args: dict) -> dict:
             rows = mt.timeline(args.get("subject", ""))
             return _text(UNTRUSTED + json.dumps([{k: f[k] for k in _FACT_KEYS} for f in rows]))
         if name == "memory_core":
-            return _text(format_core(mt.core()))  # rules, not data (decision 21)
+            out = format_core(mt.core())  # rules, not data (decision 21)
+            waiting = len(mt.store.proposed())
+            if waiting:
+                out += (
+                    f"\n\n{waiting} proposed pin(s) await the user's approval "
+                    f"(`{_approve(project)}`); they are not rules until then."
+                )
+            return _text(out)
         if name == "memory_reflect":
             return _text(describe(mt.reflect(local_only=True)))
         if name == "memory_stats":
