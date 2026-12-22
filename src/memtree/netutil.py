@@ -5,9 +5,10 @@ Extracted so `retrieve.py` (which imports `embed.Embedder`) never pulls in the
 LLM gateway module — the "retrieval never imports llm" invariant (rules R1)
 must hold on the actual import graph, not just retrieve.py's own source text.
 
-Local means loopback + RFC1918 + Tailscale CGNAT (100.64.0.0/10) + IPv6 ULA.
-Link-local / IMDS (169.254.0.0/16, fe80::/10) and `*.local` hostnames are NOT
-local — allowlist them explicitly via MEMTREE_ALLOW_HOSTS if you really mean it.
+Local means loopback: this machine and nothing else (decision 25). A LAN address
+is another machine, so it needs MEMTREE_ALLOW_HOSTS like any other host; plain http
+is then allowed only to a private IP literal, never to a name or a public address.
+Link-local / IMDS (169.254.0.0/16, fe80::/10) and `*.local` names are never local.
 """
 
 from __future__ import annotations
@@ -23,14 +24,19 @@ from .errors import MemTreeError
 
 _IPAddr = Union[ipaddress.IPv4Address, ipaddress.IPv6Address]
 
-# Trusted "on this machine / this LAN" ranges. Not: link-local, not: unspecified.
-_LOCAL_NETS: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...] = (
-    ipaddress.ip_network("127.0.0.0/8"),  # IPv4 loopback
+# This machine. Everything else, the LAN included, is off it.
+_LOOPBACK: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...] = (
+    ipaddress.ip_network("127.0.0.0/8"),
+    ipaddress.ip_network("::1/128"),
+)
+# Off this machine but on a private network: once allowlisted, plain http may reach one
+# of these (a LAN Ollama has no TLS). A hostname gets no such pass: without resolving
+# it (offline, fail-closed) we cannot tell a LAN box from a public server.
+_PRIVATE_NETS: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...] = (
     ipaddress.ip_network("10.0.0.0/8"),  # RFC1918
     ipaddress.ip_network("172.16.0.0/12"),  # RFC1918
     ipaddress.ip_network("192.168.0.0/16"),  # RFC1918
-    ipaddress.ip_network("100.64.0.0/10"),  # Tailscale / CGNAT (already intended)
-    ipaddress.ip_network("::1/128"),  # IPv6 loopback
+    ipaddress.ip_network("100.64.0.0/10"),  # Tailscale, and carrier CGNAT
     ipaddress.ip_network("fc00::/7"),  # IPv6 unique-local (ULA)
 )
 
@@ -43,23 +49,27 @@ def _unmap(ip: _IPAddr) -> _IPAddr:
     return mapped if mapped is not None else ip
 
 
-def endpoint_is_local(url: Optional[str]) -> bool:
-    """True for loopback, RFC1918, Tailscale CGNAT, and IPv6 ULA.
+def _ip(host: str) -> Optional[_IPAddr]:
+    try:
+        return _unmap(ipaddress.ip_address(host))
+    except ValueError:
+        return None  # a hostname
 
-    Hostnames (including `*.local`) are not trusted without an IP that falls in
-    those ranges — we do not resolve DNS here (offline, fail-closed). Link-local
-    and IMDS (`169.254.169.254`) are never local.
-    """
+
+def _within(host: str, nets: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...]) -> bool:
+    ip = _ip(host)
+    return ip is not None and any(ip in net for net in nets if ip.version == net.version)
+
+
+def endpoint_is_local(url: Optional[str]) -> bool:
+    """True for this machine only: `localhost` and loopback addresses (decision 25).
+
+    We do not resolve DNS here (offline, fail-closed), so any other hostname, `*.local`
+    included, is not local. Neither is a LAN address, link-local or IMDS."""
     if not url:
         return True
     host = urllib.parse.urlparse(url).hostname or ""
-    if host in ("localhost", "127.0.0.1", "::1"):
-        return True
-    try:
-        ip: _IPAddr = _unmap(ipaddress.ip_address(host))
-    except ValueError:
-        return False  # any hostname, including *.local
-    return any(ip in net for net in _LOCAL_NETS if ip.version == net.version)
+    return host == "localhost" or _within(host, _LOOPBACK)
 
 
 def allow_hosts() -> set[str]:
@@ -87,7 +97,8 @@ def assert_endpoint_allowed(url: Optional[str], *, purpose: str) -> None:
     """
     if endpoint_is_local(url):
         return
-    host = urllib.parse.urlparse(url or "").hostname or ""
+    parsed = urllib.parse.urlparse(url or "")
+    host = parsed.hostname or ""
     if host not in allow_hosts():
         print(
             f"memTREE: WARNING — {purpose} endpoint {url} is not local; "
@@ -97,6 +108,11 @@ def assert_endpoint_allowed(url: Optional[str], *, purpose: str) -> None:
         raise MemTreeError(
             f"{purpose} endpoint {url!r} is not local — memory text would leave "
             f'this machine. Opt in explicitly: MEMTREE_ALLOW_HOSTS="{host}"'
+        )
+    if parsed.scheme != "https" and not _within(host, _PRIVATE_NETS):
+        raise MemTreeError(
+            f"{purpose} endpoint {url!r} would carry memory text in the clear: use https. "
+            "Plain http is allowed only to a private IP address on your own network"
         )
     print(
         f"memTREE: WARNING — external {purpose} endpoint {url}; "
@@ -116,6 +132,8 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def urlopen_guarded(req: urllib.request.Request, timeout: int = 60):
-    """urlopen that never follows redirects (final-URL re-validation by refusal)."""
-    opener = urllib.request.build_opener(_NoRedirect)
+    """urlopen that never follows redirects (final-URL re-validation by refusal) and
+    never uses a proxy: urllib honours proxy variables by default, so a call the gate
+    passed as local would go wherever the environment pointed it."""
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
     return opener.open(req, timeout=timeout)

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -77,6 +78,9 @@ def _build_parser() -> argparse.ArgumentParser:
     hk = sub.add_parser("hook", help="handle a Claude Code hook event (its JSON on stdin)")
     hk.add_argument("event", help=", ".join(EVENTS))  # not `choices`: exit 2 blocks a turn
     sub.add_parser("hooks", help="print the hooks block for your Claude Code user settings")
+    sub.add_parser(
+        "models", help="download the configured models (the only command that does)"
+    ).add_argument("action", choices=["pull"])
     ft = sub.add_parser("fact")
     with_project(ft)
     ft.add_argument("--subject", required=True)
@@ -104,6 +108,36 @@ def _iso(t: object) -> str:
         return datetime.fromtimestamp(t, tz=timezone.utc).isoformat(timespec="seconds")
     except (ValueError, OverflowError, OSError):
         return f"{t:.0f}"
+
+
+def _pull_models() -> None:
+    """Download the configured models (decision 25). Every other load reads the local
+    cache only (`HF_HUB_OFFLINE`), so this is the one command that reaches Hugging Face,
+    and it sends nothing from any store. A missing backend fails here, never the stub."""
+    os.environ["HF_HUB_OFFLINE"] = "0"
+    os.environ["MEMTREE_STRICT_EMBED"] = "1"
+    from . import embed, rerank
+    from .config import get_profile
+    from .factory import requested_reranker
+
+    name = get_profile().embedder
+    if name == "stub":
+        print("embedder stub: nothing to download")
+    elif name == "nomic" or name.startswith("ollama:"):
+        model = "nomic-embed-text" if name == "nomic" else name.split(":", 1)[1]
+        print(f"embedder {name} runs in Ollama: fetch it with `ollama pull {model}`")
+    else:
+        embed.get_embedder(name)  # loads it, downloading what the cache lacks
+        print(f"ready: {name}")
+    if requested_reranker() == rerank.FlagReranker.name:
+        try:
+            rerank.FlagReranker()
+        except Exception as e:  # noqa: BLE001 — named in the error, never swallowed
+            raise MemTreeError(
+                f"reranker {rerank.FlagReranker.name!r} unavailable: {e}. "
+                "Install with `uv sync --extra flag`"
+            ) from e
+        print(f"ready: {rerank.FlagReranker.name}")
 
 
 def main(argv: Optional[list[str]] = None) -> int:
@@ -134,6 +168,13 @@ def main(argv: Optional[list[str]] = None) -> int:
             "memtree: paste this into ~/.claude/settings.json (merge it with any hooks there)",
             file=sys.stderr,
         )
+        return 0
+    if args.cmd == "models":
+        try:
+            _pull_models()
+        except MemTreeError as e:
+            print(f"memtree: {e}", file=sys.stderr)
+            return 1
         return 0
     if args.cmd == "core":  # a plain read: no model to load
         try:

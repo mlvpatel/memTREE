@@ -81,14 +81,16 @@ class OllamaEmbedder:
         return out
 
 
+PULL_HINT = "Download the configured models once with `memtree models pull`."
+
+
 def prepare_local_hf(model: str) -> None:
-    """Silence HF telemetry (if unset) and warn that weights may download."""
+    """Load from the local cache only (rule P1, decision 25): Hugging Face libraries
+    otherwise check the hub on every load, weights cached or not. Telemetry is off too.
+    Either variable set already wins; `memtree models pull` sets it to download."""
+    os.environ.setdefault("HF_HUB_OFFLINE", "1")
     os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
-    print(
-        f"memTREE: loading {model} (HuggingFace may download weights unless an "
-        "offline cache exists). Air-gap default: MEMTREE_STRICT_EMBED=1.",
-        file=sys.stderr,
-    )
+    print(f"memTREE: loading {model} from the local model cache", file=sys.stderr)
 
 
 class _FastEmbedEmbedder:  # pragma: no cover - optional heavy backend
@@ -150,10 +152,10 @@ def get_embedder(name: Optional[str] = None) -> Embedder:
         try:
             return _FastEmbedEmbedder()
         except Exception as e:  # noqa: BLE001
-            return _fallback(name, "Install with `uv sync --extra fast`.", e)
+            return _fallback(name, f"Install with `uv sync --extra fast`. {PULL_HINT}", e)
     if name == "bge-m3":
         try:
             return _FlagEmbedEmbedder()
         except Exception as e:  # noqa: BLE001
-            return _fallback(name, "Install with `uv sync --extra flag`.", e)
+            return _fallback(name, f"Install with `uv sync --extra flag`. {PULL_HINT}", e)
     raise MemTreeError(f"unknown embedder {name!r}")

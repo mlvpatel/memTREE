@@ -15,9 +15,10 @@ def test_endpoint_is_local_classifier():
     assert _endpoint_is_local(None) is True
     assert _endpoint_is_local("http://localhost:11434") is True
     assert _endpoint_is_local("http://127.0.0.1:8080") is True
-    assert _endpoint_is_local("http://10.0.0.5") is True
-    assert _endpoint_is_local("http://192.168.1.9") is True
-    assert _endpoint_is_local("http://100.100.1.1") is True  # tailscale CGNAT
+    # The LAN is another machine: it needs MEMTREE_ALLOW_HOSTS (decision 25)
+    assert _endpoint_is_local("http://10.0.0.5") is False
+    assert _endpoint_is_local("http://192.168.1.9") is False
+    assert _endpoint_is_local("http://100.100.1.1") is False  # tailscale, and carrier CGNAT
     assert _endpoint_is_local("http://host.local") is False  # *.local not trusted without resolve
     assert _endpoint_is_local("http://169.254.169.254") is False  # IMDS
     assert _endpoint_is_local("https://api.openai.com/v1") is False

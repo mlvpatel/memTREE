@@ -82,8 +82,10 @@ def test_ollama_embedder_gates_external_endpoint(monkeypatch):
     with pytest.raises(MemTreeError):
         OllamaEmbedder(url="https://api.example.com")
     OllamaEmbedder(url="http://localhost:11434")  # local: fine, no network at init
-    OllamaEmbedder(url="http://192.168.1.7:11434")  # RFC1918: fine
-    monkeypatch.setenv("MEMTREE_ALLOW_HOSTS", "api.example.com")
+    with pytest.raises(MemTreeError):  # the LAN needs an opt-in too (decision 25)
+        OllamaEmbedder(url="http://192.168.1.7:11434")
+    monkeypatch.setenv("MEMTREE_ALLOW_HOSTS", "api.example.com 192.168.1.7")
+    OllamaEmbedder(url="http://192.168.1.7:11434")  # allowlisted private IP: http is fine
     OllamaEmbedder(url="https://api.example.com")  # explicit opt-in: allowed
 
 
