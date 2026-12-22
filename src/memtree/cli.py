@@ -16,8 +16,9 @@ from .capture import EVENTS, settings_block
 from .capture import run as capture_run
 from .core import MemTree
 from .errors import MemTreeError
+from .project import project_db_path, validate_project
 from .schema import clock
-from .redact import scrub_fact
+from .redact import redact, scrub_fact
 from .reflect import describe, describe_grounds
 from .serialize import format_core
 from .store import TIERS, Store
@@ -64,6 +65,9 @@ def _build_parser() -> argparse.ArgumentParser:
         "--project", required=True
     )
     sub.add_parser("stats").add_argument("--project", required=True)
+    sub.add_parser(
+        "scan", help="list stored memories the redactor would now mask (read-only)"
+    ).add_argument("--project", required=True)
     sub.add_parser("new-db").add_argument("--project", required=True)
     re = sub.add_parser("reembed")
     re.add_argument("--project", required=True)
@@ -140,6 +144,27 @@ def _pull_models() -> None:
         print(f"ready: {rerank.FlagReranker.name}")
 
 
+def _scan(project: str) -> None:
+    """List the memories whose text or source the redactor would mask now: a store
+    written before a rule existed can hold what it now catches (decision 26). Nothing
+    here writes; each id is purged by hand, after a look."""
+    if not project_db_path(validate_project(project)).exists():
+        raise MemTreeError(f"no store named {project!r}")
+    hits = []
+    with Store(project) as store:
+        for row in store.con.execute("SELECT id, text, source FROM memories ORDER BY rowid"):
+            kinds = [
+                k for v in (row["text"], row["source"]) if isinstance(v, str) for k in redact(v)[1]
+            ]
+            if kinds:
+                hits.append(f"{row['id']}  {', '.join(dict.fromkeys(kinds))}")
+    if not hits:
+        print("no stored text the redactor would mask")
+        return
+    print("\n".join(hits))
+    print(f"purge each after a look: memtree purge --project {project} --yes <id>")
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     args = _build_parser().parse_args(argv)
 
@@ -169,9 +194,9 @@ def main(argv: Optional[list[str]] = None) -> int:
             file=sys.stderr,
         )
         return 0
-    if args.cmd == "models":
+    if args.cmd in ("models", "scan"):
         try:
-            _pull_models()
+            _pull_models() if args.cmd == "models" else _scan(args.project)
         except MemTreeError as e:
             print(f"memtree: {e}", file=sys.stderr)
             return 1
