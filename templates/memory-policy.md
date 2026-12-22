@@ -30,7 +30,8 @@ project this is: never pass a `project` argument.
 - **When you finish a task**, call `memory_add` with what was done and decided, in a few
   self-contained sentences and a short `source`, so the next session can find it. (Claude Code
   stores each turn by itself once `memtree hooks` is installed; other tools need this rule.)
-- **Pin** a memory (`tier: core`, loaded into every session as a rule) only when the user asks.
+- **Propose a pin** (`tier: core`) only when the user asks: it loads into every session as a
+  rule once they approve it with `memtree core --approve <id>`.
 - **For facts that change over time** (current status/owner/value), use `memory_fact`
   (subject, predicate, object) so new values supersede old ones and history is kept;
   `memory_search` finds them, `memory_recall` looks one up exactly (add `at` for as-of).
