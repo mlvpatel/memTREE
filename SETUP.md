@@ -9,6 +9,7 @@ per project under `~/.memtree/`.
 cd ~/.mahtools/memTREE          # example local path
 uv sync                 # core only (stub embedder — offline, keyword-ish)
 uv sync --extra flag    # accuracy-max: bge-m3 + bge-reranker-v2-m3 (real semantics)  ← recommended
+uv run memtree models pull   # once: download the models (no other command downloads)
 # alternatives:
 #   uv sync --extra fast   # bge-small via fastembed (lighter, ONNX, no torch)
 #   ollama pull nomic-embed-text  + set MEMTREE_EMBED=nomic
@@ -17,8 +18,14 @@ uv sync --extra flag    # accuracy-max: bge-m3 + bge-reranker-v2-m3 (real semant
 Profiles (env `MEMTREE_PROFILE`): `accuracy-max` (default; bge-m3 + rerank) or `lean`
 (bge-small, rerank off). Override the model directly with `MEMTREE_EMBED=bge-m3|bge-small|nomic|stub`.
 A missing backend falls back to the offline stub with a warning (set `MEMTREE_STRICT_EMBED=1`
-to hard-fail instead — use this on air-gapped machines). HuggingFace backends set
-`HF_HUB_DISABLE_TELEMETRY=1` if unset, and warn that weights may download unless cached.
+to hard-fail instead — use this on air-gapped machines). HuggingFace backends load from the
+local cache only (`HF_HUB_OFFLINE=1` and `HF_HUB_DISABLE_TELEMETRY=1` unless you set them):
+run `uv run memtree models pull` once to download the configured models. It is the only
+command that reaches Hugging Face, and it sends nothing from any store.
+
+An Ollama on another machine is not local: set `MEMTREE_EMBED_URL` (or the LLM endpoint) to
+it and list its host in `MEMTREE_ALLOW_HOSTS`. Plain http is allowed only to a private IP
+address, so use the machine's IP, or https.
 
 > **One DB, one embedder.** A project's DB locks to the `(model, dim)` it was first written
 > with. If you started on `stub` and switch to `bge-m3`, run `memtree reembed --project X`
@@ -121,6 +128,12 @@ project: each turn's prompt and closing reply is stored word for word, secrets m
 same store as that folder's MCP server, and the project's pinned rules (`memtree add --tier
 core ...`, listed by `memtree core`) load at the start of every session. A hook never loads a
 model; the next search embeds what it stored. Decision 22 in `memory/decisions.md` has the details.
+
+A hook captures only into a store that already exists, so folders you never used memtree in
+(a fresh clone, `~/Downloads`) keep nothing; the first memtree tool call in a folder, or
+`memtree new-db --project <name>`, starts its store (decision 29). A pin an agent asks for
+(`memory_add` with `tier: core`) waits as a proposal: `memtree core --project <name>` lists it,
+and `memtree core --project <name> --approve <id>` makes it a rule (decision 27).
 
 ## Terminal
 

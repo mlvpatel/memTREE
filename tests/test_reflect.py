@@ -270,7 +270,8 @@ def test_memory_reflect_lists_each_observation_and_memory_get_its_grounds(monkey
     assert out.splitlines()[1] == f"{oid} <- {ids[0]}, {ids[1]}"
     got = _call("memory_get", {"id": oid})
     assert got == (
-        f"derived from: {ids[0]}, {ids[1]}; also shown: {ids[2]}\n{UNTRUSTED}the api lives on fly"
+        f"derived from: {ids[0]}, {ids[1]}; also shown: {ids[2]}\n{UNTRUSTED}"
+        + json.dumps("the api lives on fly")  # one JSON string: decision 28
     )
     assert _call("memory_reflect", {}) == "no new observations"
 

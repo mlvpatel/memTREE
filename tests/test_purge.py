@@ -70,7 +70,7 @@ def test_purge_erases_the_bytes_from_the_file():
     mt = MemTree("purge_bytes")
     path = mt.store.path
     try:
-        (mid,) = mt.add(f"api_secret_value {SECRET}")
+        (mid,) = mt.add(f"the old deploy note said {SECRET}")  # a form the redactor misses
         mt.checkpoint()
         assert SECRET.encode() in path.read_bytes(), "precondition: text is in the file"
         mt.purge(mid)

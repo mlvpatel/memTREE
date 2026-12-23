@@ -87,7 +87,9 @@ def _to_record(row: sqlite3.Row, score: float = 0.0) -> Record:
     )
 
 
-TIERS = ("episodic", "semantic", "procedural", "core", "observation")
+# `proposed`: a pin a model asked for over MCP; it loads nowhere until the user approves
+# it with `memtree core --approve` (decision 27).
+TIERS = ("episodic", "semantic", "procedural", "core", "observation", "proposed")
 # Pinned (`core`) memories load into every session, so their current total is capped
 # (decision 21): about 1k tokens.
 CORE_LIMIT = 4_000
@@ -408,9 +410,43 @@ class Store:
 
     def core(self) -> list[Record]:
         """The pins that hold now, oldest first (decision 21)."""
+        return self._tier_now("core")
+
+    def proposed(self) -> list[Record]:
+        """The pins a model proposed that still await the user, oldest first."""
+        return self._tier_now("proposed")
+
+    def _tier_now(self, tier: str) -> list[Record]:
         clause, params = self._valid_clause(None)
-        sql = f"SELECT * FROM memories WHERE tier='core' AND {clause} ORDER BY valid_from, rowid"
-        return [_to_record(r) for r in self.con.execute(sql, params)]
+        sql = f"SELECT * FROM memories WHERE tier=? AND {clause} ORDER BY valid_from, rowid"
+        return [_to_record(r) for r in self.con.execute(sql, [tier, *params])]
+
+    def approve_pin(self, mid: str) -> str:
+        """Make a proposed pin a pin (decision 27): a new `core` memory with its text,
+        source and vector, while the proposal ends. Supersede, not overwrite (rule T1):
+        both are audited in one transaction, and the pin limit applies here as to any pin."""
+        with immediate(self.con):
+            row = self.con.execute(
+                "SELECT * FROM memories WHERE id=? AND tier='proposed' AND invalid_at IS NULL",
+                (mid,),
+            ).fetchone()
+            if row is None:
+                raise MemTreeError(
+                    f"{mid!r} is not a proposed pin awaiting approval (`memtree core` lists them)"
+                )
+            pin = self.insert(
+                row["text"],
+                tier="core",
+                embedding=_decode(row["embedding"]),
+                model=row["model"],
+                dim=row["dim"],
+                entities=json.loads(row["entities"] or "[]"),
+                source=row["source"],
+                valid_from=None,
+                ts=None,
+            )
+            retire_memory(self.con, mid, clock(self.con))
+        return pin
 
     def invalidate(self, mid: str, *, at: Optional[float] = None) -> bool:
         """Retire a memory that states no facts, or end it sooner if it was due to end

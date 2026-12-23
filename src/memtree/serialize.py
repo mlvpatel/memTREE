@@ -74,12 +74,16 @@ def serialize(records: List[Record], *, prefer_toon: bool = True) -> str:
     return to_json(records)
 
 
-def format_core(records: List[Record]) -> str:
+_CORE_HEADER = "Pinned project rules (memTREE core memory; forget a pin by its id):"
+
+
+def format_core(records: List[Record], *, header: str = _CORE_HEADER) -> str:
     """Pins as the project's rules (decision 21): not framed as data, but each with its
-    id, date and source, so a pin nobody meant to make is visible and can be forgotten."""
+    id, date and source, so a pin nobody meant to make is visible and can be forgotten.
+    The same escaped lines list proposed pins for the user (decision 27)."""
     if not records:
         return "(no pinned memories)"
-    lines = ["Pinned project rules (memTREE core memory; forget a pin by its id):"]
+    lines = [header]
     for r in records:
         day = datetime.fromtimestamp(r.valid_from, tz=timezone.utc).date().isoformat()
         src = f", source {_shown(r.source)}" if r.source else ""
@@ -89,6 +93,13 @@ def format_core(records: List[Record]) -> str:
 
 
 _COMPACT_WIDTH = 160  # characters of a match's first line shown by `compact`
+_COMPACT_SOURCE = 80  # and of its source: a preview, so 50 sources cannot fill a reply
+
+
+def json_text(s: str) -> str:
+    """`s` as one JSON string, with the line breaks JSON leaves raw (U+2028, U+2029,
+    U+0085) escaped as well, so no character in it can start a new line (decision 28)."""
+    return json.dumps(s, ensure_ascii=False).translate(_LINE_BREAKS)
 
 
 def format_compact(records: List[Record]) -> str:
@@ -99,7 +110,10 @@ def format_compact(records: List[Record]) -> str:
         first = _shown(next((s for s in r.text.splitlines() if s.strip()), ""))
         if len(first) > _COMPACT_WIDTH:
             first = first[: _COMPACT_WIDTH - 1] + "…"
-        src = _shown(r.source) if r.source else "-"  # provenance stays (rule R4)
+        src = r.source or "-"  # provenance stays (rule R4), cut like the text
+        if len(src) > _COMPACT_SOURCE:
+            src = src[: _COMPACT_SOURCE - 1] + "…"
+        src = _shown(src)
         lines.append(f"{r.id}  {_day(r.valid_from)}  {r.score:.3f}  [{src}]  {first}")
     return "\n".join(lines)
 

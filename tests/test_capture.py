@@ -8,7 +8,7 @@ import pytest
 from memtree.cli import main
 from memtree.core import MemTree
 from memtree.mcp_server import _record_folder
-from memtree.project import host_project
+from memtree.project import host_project, project_db_path
 from memtree.store import Store
 from memtree.validate import MAX_TEXT_CHARS
 
@@ -16,7 +16,32 @@ from memtree.validate import MAX_TEXT_CHARS
 @pytest.fixture
 def bound(monkeypatch):
     monkeypatch.setenv("MEMTREE_PROJECT", "cap")
+    Store("cap").close()  # capture writes only into a store that exists (decision 29)
     return "cap"
+
+
+@pytest.mark.parametrize(
+    "event, fields",
+    [
+        ("SessionStart", {}),
+        ("UserPromptSubmit", {"prompt": "hi"}),
+        ("Stop", {"last_assistant_message": "done"}),
+        ("SessionEnd", {}),
+    ],
+)
+@pytest.mark.parametrize("named", [False, True])
+def test_a_hook_never_creates_a_store(monkeypatch, capsys, tmp_path, event, fields, named):
+    """User-scope hooks made a store for every folder Claude Code opened, an untrusted
+    clone or ~/Downloads included, and kept every turn there (decision 29)."""
+    folder = tmp_path / "downloads"
+    folder.mkdir()
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(folder))
+    if named:
+        monkeypatch.setenv("MEMTREE_PROJECT", "never-made")
+    project = "never-made" if named else host_project(folder)
+    code, out, _ = _hook(monkeypatch, capsys, event, **fields)
+    assert (code, out) == (0, "")
+    assert not project_db_path(project).exists()
 
 
 def _hook(monkeypatch, capsys, event: str, **fields) -> tuple[int, str, str]:
@@ -192,6 +217,7 @@ def test_the_hook_binds_to_the_project_folder_not_its_cwd(monkeypatch, capsys, t
     root = tmp_path / "app"
     (root / "src").mkdir(parents=True)
     monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(root))
+    Store(host_project(root)).close()  # the folder's store exists (decision 29)
     _hook(monkeypatch, capsys, "Stop", last_assistant_message="hi", cwd=str(root / "src"))
     monkeypatch.chdir(root)
     assert len(_turns(host_project())) == 1

@@ -110,7 +110,7 @@ def test_retrieve_does_not_transitively_import_llm():
 
 def test_endpoint_is_local_handles_ipv4_mapped_ipv6():
     assert endpoint_is_local("http://[::ffff:127.0.0.1]:11434") is True
-    assert endpoint_is_local("http://[::ffff:10.0.0.5]:11434") is True
+    assert endpoint_is_local("http://[::ffff:10.0.0.5]:11434") is False  # LAN (decision 25)
     assert endpoint_is_local("http://[::ffff:8.8.8.8]:11434") is False
 
 

@@ -8,7 +8,7 @@ import re
 import sys
 from typing import List, Optional
 
-from .embed import prepare_local_hf
+from .embed import PULL_HINT, prepare_local_hf
 from .store import Record
 
 
@@ -65,7 +65,7 @@ def get_reranker() -> Optional[FlagReranker]:
     except Exception as e:  # noqa: BLE001
         print(
             f"memTREE: reranker {FlagReranker.name!r} unavailable ({e}); results keep "
-            "the fused order. Install with `uv sync --extra flag`.",
+            f"the fused order. Install with `uv sync --extra flag`. {PULL_HINT}",
             file=sys.stderr,
         )
         return None

@@ -1,6 +1,6 @@
 # memTREE — Invariants (authoritative)
 
-The 25 non-negotiable rules for memTREE. Each is mechanically enforced by a test, a
+The 28 non-negotiable rules for memTREE. Each is mechanically enforced by a test, a
 hook, a type check, or a CI gate — an invariant with no enforcement is a wish, not a
 rule. `CLAUDE.md` carries the short summary; **this file is the source of truth**.
 
@@ -13,15 +13,17 @@ Legend for **Enforced by**: `T:` pytest · `H:` hook · `mypy` · `CI:` pipeline
 | I2 | Isolation is **physical**: one `<project>.db` file (one Docker volume) per project. Never a shared collection with tag-filters. | `code` `project.py` path derivation · `T:test_isolation` |
 | I3 | Project names are validated (`^[a-z0-9][a-z0-9._-]{0,63}$`); `/` and `..` rejected **before** any file access. | `code` `validate_project` · `T:test_project_name` |
 | I4 | A query on project A returns **0 rows** written under project B. | `code` per-project conn · `T:test_isolation` |
+| I5 | A capture hook **never creates a store**: it writes only into one a memtree call or `memtree new-db` made, so hooks that run in every folder keep nothing from an untrusted clone (decision 29). | `code` `capture.run` · `T:test_a_hook_never_creates_a_store` |
 
 ## B. Privacy & egress
 | # | Invariant | Enforced by |
 |---|-----------|-------------|
-| P1 | **Local-first**: no outbound network by default. External endpoints only when `MEMTREE_ALLOW_HOSTS` lists the host (fail-closed). | `code` `assert_endpoint_allowed` · `H:no-cloud-egress.sh` · `T:test_socket_egress` |
+| P1 | **Local-first**: no outbound network by default. Only this machine (loopback) is local: any other host, the LAN included, needs `MEMTREE_ALLOW_HOSTS` (fail-closed), and plain http goes only to an allowlisted private IP. No proxy variable reroutes a call, and loading a model never contacts Hugging Face: `memtree models pull` alone downloads (decision 25). One exception, set in its Dockerfile: the Docker image fetches weights on first use (`HF_HUB_OFFLINE=0`). | `code` `assert_endpoint_allowed` · `urlopen_guarded` · `prepare_local_hf` · `H:no-cloud-egress.sh` · `T:test_socket_egress_none` · `T:test_a_lan_or_named_host_is_not_local` · `T:test_a_proxy_setting_cannot_reroute_a_call` · `T:test_loading_a_model_never_contacts_hugging_face` |
 | P2 | **No telemetry, ever** — no analytics, phone-home, or usage beacons. | `CI:` import-grep · no telemetry deps |
 | P3 | Dependencies are **permissive-license only** (MIT/BSD/Apache-2.0/PSF/ISC). Optional extras (torch/NVIDIA) are not P3-clean and are not required for core CI. | `CI:` `pip-licenses` allowlist (core) |
 | P4 | Warn **and refuse** unless allowlisted before any memory leaves the machine (external LLM/embedder). Allowlisted hosts still warn. | `code` `assert_endpoint_allowed` |
-| P5 | **Never persist secrets** (API keys, tokens, private keys). Names/emails are **not** redacted — they are legitimate memory. A fact is redacted **as a whole**: its parts can each look harmless. | `H:block-sensitive-writes.sh` + runtime redactor in `add()` / `set_fact` / search · `T:test_a_secret_split_across_a_fact_is_redacted` |
+| P5 | **Never persist secrets** (API keys, tokens, private keys). Names/emails are **not** redacted — they are legitimate memory. A fact is redacted **as a whole**: its parts can each look harmless. | `H:block-sensitive-writes.sh` + runtime redactor in `add()` / `set_fact` / search · `T:test_a_secret_split_across_a_fact_is_redacted` · `T:test_every_corpus_format_is_masked` · `T:test_unlabelled_random_keys_are_masked_at_the_measured_rate` |
+| P6 | A model may only **propose** a pin: `memory_add tier=core` over MCP stores a `proposed` memory that loads into no session until the user runs `memtree core --approve <id>` (CLI-only). Approval supersedes the proposal, audited, and the pin limit still applies (decision 27). | `code` `mcp_server` tier mapping · `Store.approve_pin` · `T:test_a_model_can_only_propose_a_pin` · `T:test_only_a_current_proposal_can_be_approved` |
 
 ## C. Temporal integrity
 | # | Invariant | Enforced by |
@@ -35,10 +37,11 @@ Legend for **Enforced by**: `T:` pytest · `H:` hook · `mypy` · `CI:` pipeline
 | # | Invariant | Enforced by |
 |---|-----------|-------------|
 | R1 | Retrieval **works with zero LLM**; the LLM is optional (reconcile/rerank only). | `code` `retrieve.py` imports no `llm` · `T:test_retrieve_no_llm` |
-| R2 | Retrieval **never generates** — it returns stored records **verbatim**. `memory_search` with `compact` is a preview (each match's first non-blank line, escaped, cut at 160 characters, with id, date, score and source); the full text comes from `memory_get`. | `code` pipeline returns `Record`s, no synthesis · `serialize._esc` quotes a cell, never rewrites it · `T:test_toon_returns_text_and_source_verbatim` · `T:test_compact_search_lists_one_line_per_match` · `T:test_a_compact_line_cannot_forge_a_row_or_the_frame` |
+| R2 | Retrieval **never generates** — it returns stored records **verbatim**. `memory_search` with `compact` is a preview (each match's first non-blank line, escaped, cut at 160 characters, with id, date, score and source); the full text comes from `memory_get`, as one JSON string, so no stored line can close the data frame. | `code` pipeline returns `Record`s, no synthesis · `serialize._esc` quotes a cell, never rewrites it · `T:test_toon_returns_text_and_source_verbatim` · `T:test_compact_search_lists_one_line_per_match` · `T:test_a_compact_line_cannot_forge_a_row_or_the_frame` |
 | R3 | **Grounding threshold → refusal**: nothing clears threshold ⇒ explicit `(no memory)` refusal, never a guess. | `code` `retrieve.search` · `T:test_retrieve` refusal |
 | R4 | Results carry **provenance** (id, source, valid_from) as citations. An observation (`reflect`) also names the memories it cites and the others the LLM was shown: `memory_get` lists them, and it ends when any of them ends. | `code` `serialize` fields · `grounds` · `T:test_rerank_serialize` · `T:test_memory_reflect_lists_each_observation_and_memory_get_its_grounds` · `T:test_an_observation_ends_when_a_memory_it_was_shown_but_did_not_cite_ends` |
 | R5 | Retrieval is **deterministic**: fixed embedding ⇒ stable ranking/order. | `code` stable sort keys · `T:test_retrieve` determinism |
+| R6 | MCP calls are **bounded**: arguments are checked against the tool's schema (no unknown key, no wrong type, the `claude-code` source kept for captured turns), `k` is at most 50, and a reply holds whole records within 64,000 characters, saying how many it left out (decision 28). | `code` `_check_args` · `_fit` · `T:test_an_unknown_argument_is_refused` · `T:test_a_search_reply_stays_under_the_size_cap` · `T:test_memory_get_keeps_a_stored_text_inside_the_data_frame` · `T:test_a_model_cannot_pass_its_words_off_as_a_captured_turn` |
 
 ## E. Storage & schema
 | # | Invariant | Enforced by |

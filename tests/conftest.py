@@ -13,4 +13,5 @@ def tmp_home(monkeypatch, tmp_path):
     monkeypatch.delenv("MEMTREE_ALLOW_HOSTS", raising=False)
     monkeypatch.delenv("MEMTREE_STRICT_EMBED", raising=False)
     monkeypatch.delenv("MEMTREE_LLM", raising=False)
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)  # set by model loads and `models pull`
     yield

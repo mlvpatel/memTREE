@@ -41,7 +41,7 @@ memTREE borrows the best *permissively-licensed* parts of both (see [NOTICE](NOT
 - 🧭 **Zero-LLM retrieval with grounded refusal** — hybrid vector + keyword search, calibrated threshold. If nothing is relevant enough, it answers `(no memory)` instead of hallucinating.
 - 🔌 **Cross-LLM / cross-IDE** — one MCP server + CLI. Claude writes it, Codex reads it, your terminal sees the same store.
 - 🛡️ **Secrets never persisted** — API keys, tokens, private keys, and credentialed URLs are redacted before write *and* before any LLM sees them. Names and emails stay (they are memory, not secrets).
-- 📝 **Capture and pins** — in Claude Code, hooks store each turn's prompt and reply word for word with no manual command, and pinned project rules load into every session (`memtree hooks`, `memory_core`).
+- 📝 **Capture and pins** — in Claude Code, hooks store each turn's prompt and reply word for word with no manual command, and pinned project rules load into every session (`memtree hooks`, `memory_core`). A pin an agent asks for waits until you approve it (`memtree core --approve <id>`).
 - 🔍 **Reflect** — with an LLM configured, `memory_reflect` draws observations from recent memories, each citing the memories it rests on; forgetting or purging a memory it was written from takes the observation with it.
 - 🧩 **Stdlib-first core** — zero runtime dependencies; real models (bge-m3, reranker, Ollama) are opt-in extras.
 
@@ -56,6 +56,7 @@ uv sync --extra flag          # bge-m3 + reranker (best quality, local). Or omit
 
 # put memtree on PATH
 ln -sf "$PWD/.venv/bin/memtree" ~/.local/bin/memtree
+memtree models pull           # once: download the configured models (nothing else downloads)
 
 memtree add    --project demo "I moved the memory store from Postgres to SQLite" --source adr
 memtree search --project demo "which database backs the store"     # → semantic hit + citation
@@ -96,7 +97,7 @@ flowchart TB
 flowchart LR
     subgraph surfaces [Surfaces]
         cli["CLI<br/>memtree …"]
-        mcp["MCP server<br/>stdio JSON-RPC · 12 tools"]
+        mcp["MCP server<br/>stdio JSON-RPC · 13 tools"]
     end
 
     core["Core facade<br/>one instance = one project"]
@@ -233,7 +234,7 @@ Each project is a standalone `.db` with these tables + an FTS5 index. One `(mode
 **CLI** — every command takes `--project`:
 
 ```
-add · search · get · forget · reconcile · reflect · fact · recall · timeline · core · stats · reembed · checkpoint · new-db · up · mcp · hook · hooks
+add · search · get · forget · purge · reconcile · reflect · fact · recall · timeline · core · stats · scan · reembed · checkpoint · models · new-db · up · mcp · hook · hooks
 ```
 
 **MCP tools** (each opens only its project's DB):
@@ -255,7 +256,7 @@ See **[SETUP.md](SETUP.md)** for wiring memTREE into Claude Desktop, Codex, Curs
 | `MEMTREE_RERANK` | *(profile)* | `off`/`0`/`none` disables; `stub` forces the offline stub |
 | `MEMTREE_STRICT_EMBED` | *(unset)* | `1` = hard-fail if the requested embedder is missing (air-gap default). Unset = fall back to stub + warning |
 | `MEMTREE_THRESHOLD` | `0.30` (accuracy-max) | grounding cutoff — raise to refuse more, lower to answer more |
-| `MEMTREE_ALLOW_HOSTS` | *(none)* | comma/whitespace list of non-local embed/LLM hostnames (fail-closed without it) |
+| `MEMTREE_ALLOW_HOSTS` | *(none)* | comma/whitespace list of hosts other than this machine, the LAN included, that embed/LLM calls may reach (fail-closed without it); plain http only to a private IP |
 | `MEMTREE_PROJECTS` | *(unset)* | comma-separated project allowlist. **If set**, unknown `project` is rejected. Unset = single trusted operator (stdio MCP can open any valid project under `MEMTREE_HOME`) |
 | `MEMTREE_LLM_ENDPOINT` | *(unset)* | alias for the LLM base URL (hooks + Python) |
 | `MEMTREE_EMBED_URL` | *(unset)* | alias for the Ollama/embed base URL (hooks + Python) |
@@ -264,7 +265,7 @@ See **[SETUP.md](SETUP.md)** for wiring memTREE into Claude Desktop, Codex, Curs
 
 ## Guarantees (enforced, not aspirational)
 
-memTREE ships **25 invariants**, each backed by a test, hook, or type check — see [rules/RULES.md](rules/RULES.md). The load-bearing ones:
+memTREE ships **28 invariants**, each backed by a test, hook, or type check — see [rules/RULES.md](rules/RULES.md). The load-bearing ones:
 
 - **Explicit project on every op** · **physical isolation** (0 foreign rows) · **no egress except a configured endpoint** · **no telemetry ever**
 - **Supersede, never DELETE** · **one `(model, dim)` per DB** · **parameterized SQL only** · **secrets redacted before persist** · **retrieval imports no LLM**
@@ -304,7 +305,7 @@ The data file's sha256 is `d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5
 ```
 src/memtree/      core: store · retrieve · fusion · kg · embed · rerank · llm · mcp_server · cli
 tests/            offline suite (stub embedder/reranker) + mechanical invariant checks
-rules/RULES.md    the 25 invariants ↔ their enforcement
+rules/RULES.md    the 28 invariants ↔ their enforcement
 docker/           per-project Dockerfile + compose template
 templates/        memory-policy.md — drop into a project to auto-use memory
 SETUP.md          install · CLI · MCP wiring · backup

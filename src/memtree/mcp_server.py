@@ -8,8 +8,9 @@ import json
 import os
 import sqlite3
 import sys
+import unicodedata
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 from .core import MemTree
 from .errors import CrossProjectAccessError, MemTreeError
@@ -17,7 +18,7 @@ from .factory import make_embedder, make_llm, make_reranker
 from .project import host_project
 from .redact import scrub_fact
 from .reflect import describe, describe_grounds
-from .serialize import format_compact, format_core
+from .serialize import format_compact, format_core, json_text
 from .store import Store
 
 # Retrieved memories are DATA. A stored note can contain "ignore previous
@@ -28,6 +29,9 @@ UNTRUSTED = (
 )
 
 _NUMERIC_ARGS = ("at", "threshold")  # must be real numbers before they touch SQL/formatting
+MAX_K = 50  # matches one search may return (decision 28)
+MAX_REPLY_CHARS = 64_000  # one tool reply, so a call cannot flood the host's context
+_CAPTURED = "claude-code"  # the source of captured turns; the hooks alone write it
 
 _STR = {"type": "string"}
 _INT = {"type": "integer"}
@@ -38,7 +42,8 @@ _NUM = {"type": "number"}
 TOOLS = [
     (
         "memory_add",
-        "Add a memory to a project",
+        "Add a memory to a project. tier=core proposes a pin: it loads into sessions only "
+        "once the user approves it",
         {"text": _STR, "tier": _STR, "source": _STR, "infer": _BOOL, "at": _NUM},
         ["text"],
     ),
@@ -91,8 +96,8 @@ TOOLS = [
     ),
     (
         "memory_core",
-        "Pinned project rules: the core memories every session loads. Pin one with "
-        "memory_add tier=core; unpin with memory_forget",
+        "Pinned project rules: the core memories every session loads. memory_add tier=core "
+        "proposes one, which only the user can approve; unpin with memory_forget",
         {},
         [],
     ),
@@ -119,6 +124,14 @@ TOOLS = [
 ]
 
 _FACT_KEYS = ("subject", "predicate", "object", "valid_from", "invalid_at", "source_id")
+
+
+def _compact(records: list) -> str:
+    return UNTRUSTED + format_compact(records)
+
+
+def _facts_json(rows: list) -> str:
+    return UNTRUSTED + json.dumps([{k: f[k] for k in _FACT_KEYS} for f in rows])
 
 
 def _tools_list() -> dict:
@@ -151,18 +164,96 @@ def _coerce_numeric_args(args: dict) -> dict:
     out = dict(args)
     for key in _NUMERIC_ARGS:
         if key in out and out[key] is not None:
+            if isinstance(out[key], bool):  # float(True) is 1.0
+                raise MemTreeError(f"{key!r} must be a number, got {out[key]!r}")
             try:
                 out[key] = float(out[key])
             except (TypeError, ValueError):
                 raise MemTreeError(f"{key!r} must be a number, got {out[key]!r}") from None
     if "k" in out and out["k"] is not None:
+        if isinstance(out["k"], bool):
+            raise MemTreeError(f"'k' must be an integer, got {out['k']!r}")
         try:
             out["k"] = int(out["k"])
         except (TypeError, ValueError):
             raise MemTreeError(f"'k' must be an integer, got {out['k']!r}") from None
         if out["k"] <= 0:
             raise MemTreeError(f"k must be a positive integer, got {out['k']}")
+        if out["k"] > MAX_K:
+            raise MemTreeError(f"k must be at most {MAX_K}, got {out['k']}")
     return out
+
+
+_SCHEMAS = {name: props for name, _, props, _ in TOOLS}
+
+
+def _check_args(name: str, args: object) -> dict:
+    """The arguments as the tool declares them (decision 28): an unknown key, a value of
+    the wrong type or a reserved source is refused before anything is read or written.
+    Numbers are coerced by `_coerce_numeric_args`; `project` may only agree with the host."""
+    if not isinstance(args, dict):
+        raise MemTreeError("arguments must be a JSON object")
+    props = _SCHEMAS.get(name)
+    if props is None:  # before any model loads or any store is opened
+        raise MemTreeError(f"unknown tool {name!r}")
+    extra = sorted(set(args) - set(props) - {"project"})
+    if extra:
+        raise MemTreeError(f"unknown argument(s) for {name}: {', '.join(map(str, extra))}")
+    out = dict(args)
+    for key, value in args.items():
+        kind = props.get(key, {}).get("type")
+        if value is None or kind is None:
+            continue
+        if kind == "string" and not isinstance(value, str):
+            raise MemTreeError(f"{key!r} must be a string, got {type(value).__name__}")
+        if kind == "boolean":
+            out[key] = _boolean(key, value)
+    source = out.get("source")
+    if isinstance(source, str) and _claims_capture(source):
+        raise MemTreeError("the source `claude-code` is kept for captured turns; name another")
+    return out
+
+
+def _claims_capture(source: str) -> bool:
+    """The source as a reader would see it: case, width and dash forms folded, invisible
+    characters dropped and edges trimmed, so `Claude-Code ` or a look-alike dash is
+    refused like `claude-code`."""
+    folded = unicodedata.normalize("NFKC", source).casefold()
+    shown = "".join(
+        "-" if unicodedata.category(c) == "Pd" else c
+        for c in folded
+        if unicodedata.category(c) != "Cf"
+    ).strip()
+    return shown == _CAPTURED or shown.startswith(_CAPTURED + ":")
+
+
+def _boolean(key: str, value: object) -> bool:
+    """`bool("false")` is True: a client that sends the word must not get the opposite."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str) and value.lower() in ("true", "false"):
+        return value.lower() == "true"
+    raise MemTreeError(f"{key!r} must be true or false, got {value!r}")
+
+
+def _fit(items: list, render: Callable[[list], str], what: str, hint: str = "") -> str:
+    """The reply for as many whole items as fit MAX_REPLY_CHARS, in order (decision 28).
+    When some are left out, a first line says how many and where to read them; it sits
+    before the data frame, as the server's own words."""
+    full = render(items)
+    if len(full) <= MAX_REPLY_CHARS:
+        return full
+    room = MAX_REPLY_CHARS - 200  # for the note
+    lo, hi = 0, len(items)
+    while lo < hi:  # the most items whose reply fits
+        mid = (lo + hi + 1) // 2
+        if len(render(items[:mid])) <= room:
+            lo = mid
+        else:
+            hi = mid - 1
+    tail = f"; {hint}" if hint else ""
+    note = f"[memTREE: {len(items) - lo} more {what} left out to keep this reply short{tail}]"
+    return f"{note}\n{render(items[:lo])}"
 
 
 _SHARED: dict = {}
@@ -192,6 +283,10 @@ def _resolve_project(args: dict) -> str:
     return project
 
 
+def _approve(project: str) -> str:
+    return f"memtree core --project {project} --approve <id>"
+
+
 def _reconcile_reply(mt: MemTree, ids: list[str], refused: list[str], stated: list[str]) -> str:
     """One line per outcome, each with its own ids, and one per refusal, naming its note:
     a reply that named only one outcome hid the rest, refusals and their hints included.
@@ -214,23 +309,27 @@ def _reconcile_reply(mt: MemTree, ids: list[str], refused: list[str], stated: li
 
 
 def _call(name: str, args: dict) -> dict:
+    args = _check_args(name, args)
     project = _resolve_project(args)
     args = _coerce_numeric_args(args)
     s = _shared()
     mt = MemTree(project, embedder=s["embedder"], llm=s["llm"], reranker=s["reranker"])
     try:
         if name == "memory_add":
+            tier = args.get("tier") or "episodic"
+            if tier == "core":
+                tier = "proposed"  # a model may only propose a pin (decision 27)
             ids = mt.add(
                 args.get("text", ""),
-                tier=args.get("tier", "episodic"),
+                tier=tier,
                 source=args.get("source"),
-                infer=bool(args.get("infer")),
+                infer=bool(args.get("infer")),  # already true or false (_check_args)
                 at=args.get("at"),
             )
-            if args.get("tier") == "core":
+            if tier == "proposed":
                 return _text(
-                    f"pinned {len(ids)}: {','.join(ids)} (loads into every session as a "
-                    "project rule; memory_forget the id to unpin)"
+                    f"proposed {len(ids)} pin(s): {','.join(ids)} — not loaded into any session "
+                    f"until the user runs `{_approve(project)}`; memory_forget withdraws it"
                 )
             return _text(f"added {len(ids)}: {','.join(ids)}")
         if name == "memory_search":
@@ -244,14 +343,26 @@ def _call(name: str, args: dict) -> dict:
             if res.refused:
                 return _text("(no memory) " + (res.reason or ""))
             if args.get("compact"):
-                return _text(UNTRUSTED + format_compact(res.records))
-            return _text(UNTRUSTED + mt.serialize(res.records))
+                return _text(_fit(res.records, _compact, "matches", "memory_get reads one"))
+            hint = "compact=true lists them one line each; memory_get reads one"
+            return _text(
+                _fit(res.records, lambda rs: UNTRUSTED + mt.serialize(rs), "matches", hint)
+            )
         if name == "memory_get":
             r = mt.get(args.get("id", ""))
             if r is None:
                 return _text("(not found)")
-            # Only ids we wrote, so it stays outside the data frame (R4)
-            return _text(describe_grounds(*mt.store.grounds(r.id)) + UNTRUSTED + r.text)
+            # Only ids we wrote, so it stays outside the data frame (R4). The text is one
+            # JSON string, so no line inside it can pass for the end of the data (decision 28)
+            body = json_text(r.text)
+            reply = describe_grounds(*mt.store.grounds(r.id)) + UNTRUSTED + body
+            if len(reply) > MAX_REPLY_CHARS:  # control characters escape to 6 each
+                return _text(
+                    f"memory {r.id} is {len(body):,} characters once escaped, over this "
+                    f"server's {MAX_REPLY_CHARS:,}-character reply limit; read it with "
+                    f"`memtree get --project {project} {r.id}`"
+                )
+            return _text(reply)
         if name == "memory_forget":
             pred = args.get("predicate")
             mid = args.get("id")
@@ -283,12 +394,19 @@ def _call(name: str, args: dict) -> dict:
             facts = mt.recall_facts(
                 subject=args.get("subject"), predicate=args.get("predicate"), at=args.get("at")
             )
-            return _text(UNTRUSTED + json.dumps([{k: f[k] for k in _FACT_KEYS} for f in facts]))
+            return _text(_fit(facts, _facts_json, "facts"))
         if name == "memory_timeline":
             rows = mt.timeline(args.get("subject", ""))
-            return _text(UNTRUSTED + json.dumps([{k: f[k] for k in _FACT_KEYS} for f in rows]))
+            return _text(_fit(rows, _facts_json, "facts"))
         if name == "memory_core":
-            return _text(format_core(mt.core()))  # rules, not data (decision 21)
+            out = format_core(mt.core())  # rules, not data (decision 21)
+            waiting = len(mt.store.proposed())
+            if waiting:
+                out += (
+                    f"\n\n{waiting} proposed pin(s) await the user's approval "
+                    f"(`{_approve(project)}`); they are not rules until then."
+                )
+            return _text(out)
         if name == "memory_reflect":
             return _text(describe(mt.reflect(local_only=True)))
         if name == "memory_stats":

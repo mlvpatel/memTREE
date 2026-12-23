@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import sqlite3
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -15,8 +17,9 @@ from .capture import EVENTS, settings_block
 from .capture import run as capture_run
 from .core import MemTree
 from .errors import MemTreeError
+from .project import project_db_path, validate_project
 from .schema import clock
-from .redact import scrub_fact
+from .redact import redact, scrub_fact
 from .reflect import describe, describe_grounds
 from .serialize import format_core
 from .store import TIERS, Store
@@ -59,10 +62,13 @@ def _build_parser() -> argparse.ArgumentParser:
     with_project(rc)
     rc.add_argument("observation")
     with_project(sub.add_parser("reflect", help="draw observations from recent memories (LLM)"))
-    sub.add_parser("core", help="list the pinned project rules").add_argument(
-        "--project", required=True
-    )
+    co = sub.add_parser("core", help="list the pinned project rules and proposed pins")
+    co.add_argument("--project", required=True)
+    co.add_argument("--approve", metavar="ID", help="make a proposed pin a pin (decision 27)")
     sub.add_parser("stats").add_argument("--project", required=True)
+    sub.add_parser(
+        "scan", help="list stored memories the redactor would now mask (read-only)"
+    ).add_argument("--project", required=True)
     sub.add_parser("new-db").add_argument("--project", required=True)
     re = sub.add_parser("reembed")
     re.add_argument("--project", required=True)
@@ -77,6 +83,9 @@ def _build_parser() -> argparse.ArgumentParser:
     hk = sub.add_parser("hook", help="handle a Claude Code hook event (its JSON on stdin)")
     hk.add_argument("event", help=", ".join(EVENTS))  # not `choices`: exit 2 blocks a turn
     sub.add_parser("hooks", help="print the hooks block for your Claude Code user settings")
+    sub.add_parser(
+        "models", help="download the configured models (the only command that does)"
+    ).add_argument("action", choices=["pull"])
     ft = sub.add_parser("fact")
     with_project(ft)
     ft.add_argument("--subject", required=True)
@@ -104,6 +113,63 @@ def _iso(t: object) -> str:
         return datetime.fromtimestamp(t, tz=timezone.utc).isoformat(timespec="seconds")
     except (ValueError, OverflowError, OSError):
         return f"{t:.0f}"
+
+
+def _pull_models() -> None:
+    """Download the configured models (decision 25). Every other load reads the local
+    cache only (`HF_HUB_OFFLINE`), so this is the one command that reaches Hugging Face,
+    and it sends nothing from any store. A missing backend fails here, never the stub."""
+    os.environ["HF_HUB_OFFLINE"] = "0"
+    os.environ["MEMTREE_STRICT_EMBED"] = "1"
+    from . import embed, rerank
+    from .config import get_profile
+    from .factory import requested_reranker
+
+    name = get_profile().embedder
+    if name == "stub":
+        print("embedder stub: nothing to download")
+    elif name == "nomic" or name.startswith("ollama:"):
+        model = "nomic-embed-text" if name == "nomic" else name.split(":", 1)[1]
+        print(f"embedder {name} runs in Ollama: fetch it with `ollama pull {model}`")
+    else:
+        embed.get_embedder(name)  # loads it, downloading what the cache lacks
+        print(f"ready: {name}")
+    if requested_reranker() == rerank.FlagReranker.name:
+        try:
+            rerank.FlagReranker()
+        except Exception as e:  # noqa: BLE001 — named in the error, never swallowed
+            raise MemTreeError(
+                f"reranker {rerank.FlagReranker.name!r} unavailable: {e}. "
+                "Install with `uv sync --extra flag`"
+            ) from e
+        print(f"ready: {rerank.FlagReranker.name}")
+
+
+def _scan(project: str) -> None:
+    """List the memories whose text or source the redactor would mask now: a store
+    written before a rule existed can hold what it now catches (decision 26). Nothing
+    here writes; each id is purged by hand, after a look."""
+    path = project_db_path(validate_project(project))
+    if not path.exists():
+        raise MemTreeError(f"no store named {project!r}")
+    hits = []
+    # Read-only: no schema step, no WAL switch, no permission change (`Store` does those).
+    con = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)
+    con.row_factory = sqlite3.Row
+    try:
+        for row in con.execute("SELECT id, text, source FROM memories ORDER BY rowid"):
+            kinds = [
+                k for v in (row["text"], row["source"]) if isinstance(v, str) for k in redact(v)[1]
+            ]
+            if kinds:
+                hits.append(f"{row['id']}  {', '.join(dict.fromkeys(kinds))}")
+    finally:
+        con.close()
+    if not hits:
+        print("no stored text the redactor would mask")
+        return
+    print("\n".join(hits))
+    print(f"purge each after a look: memtree purge --project {project} --yes <id>")
 
 
 def main(argv: Optional[list[str]] = None) -> int:
@@ -135,10 +201,31 @@ def main(argv: Optional[list[str]] = None) -> int:
             file=sys.stderr,
         )
         return 0
-    if args.cmd == "core":  # a plain read: no model to load
+    if args.cmd in ("models", "scan"):
+        try:
+            _pull_models() if args.cmd == "models" else _scan(args.project)
+        except MemTreeError as e:
+            print(f"memtree: {e}", file=sys.stderr)
+            return 1
+        return 0
+    if args.cmd == "core":  # a read or an approval: no model to load
         try:
             with Store(args.project) as store:
+                if args.approve:
+                    print(store.approve_pin(args.approve))
+                    return 0
                 print(format_core(store.core()))
+                proposals = store.proposed()
+                if proposals:
+                    approve = f"memtree core --project {args.project} --approve <id>"
+                    print()
+                    print(
+                        format_core(
+                            proposals,
+                            header=f"Proposed pins, NOT loaded until you approve one ({approve};"
+                            " `memtree forget` withdraws it):",
+                        )
+                    )
         except MemTreeError as e:
             print(f"memtree: {e}", file=sys.stderr)
             return 1

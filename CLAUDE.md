@@ -20,7 +20,7 @@ and any LLM can use it.
 - **Prompt format:** **TOON** for ≥2 uniform retrieved rows (else minified JSON).
 - **Retrieval:** over-fetch (vector + FTS5 BM25) → convex fuse (semantic + lexical + **KG boost as a fuse channel**) → grounding-threshold **refusal** → optional cross-encoder rerank → verbatim + citations → TOON. **Never calls an LLM.**
 
-## Hard rules (non-negotiable) — full enforced list: [rules/RULES.md](rules/RULES.md) (25 invariants)
+## Hard rules (non-negotiable) — full enforced list: [rules/RULES.md](rules/RULES.md) (28 invariants)
 1. **Local-first.** No cloud egress by default. **No telemetry, ever.** External endpoints only when explicitly configured; warn before sending memory off-machine.
 2. **Per-project isolation is physical** — one DB file / one Docker volume per project. Never a shared collection with tags.
 3. **Supersede, don't overwrite.** Facts carry `valid_from`/`invalid_at`; a contradiction invalidates the old and adds the new — keep both. Hard removal exists only as `memtree purge --yes` (audited, CLI-only, never an MCP tool) for content that must not survive.

@@ -53,7 +53,9 @@ def test_imds_and_mdns_are_not_local():
     assert endpoint_is_local("http://169.254.169.254/latest/meta-data") is False
     assert endpoint_is_local("http://printer.local") is False
     assert endpoint_is_local("http://localhost:11434") is True
-    assert endpoint_is_local("http://10.0.0.5") is True
+    assert (
+        endpoint_is_local("http://10.0.0.5") is False
+    )  # the LAN is not this machine (decision 25)
 
 
 def test_llm_external_host_without_allowlist_fails(monkeypatch):

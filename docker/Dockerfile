@@ -6,10 +6,13 @@
 FROM python:3.12-slim
 
 ARG EXTRAS=""
+# HF_HUB_OFFLINE=0: this image fetches model weights on first use (decision 25: outside
+# Docker only `memtree models pull` may). Keeping them on a volume is a later change.
 ENV PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
     MEMTREE_HOME=/data \
-    MEMTREE_PROFILE=accuracy-max
+    MEMTREE_PROFILE=accuracy-max \
+    HF_HUB_OFFLINE=0
 
 WORKDIR /app
 COPY pyproject.toml ./
