@@ -156,3 +156,19 @@ def test_a_cached_vector_is_used_only_by_the_model_that_made_it(bench, tmp_path)
     b = bench.CachedEmbedder(Fake("b", 2.0), path)
     assert b.embed(["hello"]) == [[2.0, 0.0]]
     b.close()
+
+
+def test_the_run_counts_weak_results_on_both_kinds_of_question(bench, data, monkeypatch):
+    from dataclasses import replace
+
+    class Doubtful:
+        calibrated = True
+
+        def __call__(self, query, records):
+            return [replace(r, score=0.01) for r in records]
+
+    monkeypatch.setattr(bench, "make_reranker", Doubtful)
+    s = bench.run_longmemeval(data, k=10)
+    assert (s["weak_ok"], s["weak_wrong"]) == (1, 2)
+    assert s["session_recall"][10] == 1.0  # weak only flags; MEMTREE_REFUSE_WEAK refuses
+    assert "Flagged weak (abstention questions) | 1/1" in bench.markdown(s)

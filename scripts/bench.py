@@ -220,6 +220,7 @@ def run_longmemeval(
     sess_hits = dict.fromkeys(ks, 0)
     turn_hits = dict.fromkeys(ks, 0)
     answerable = abstention = refused_ok = refused_wrong = embedded = 0
+    weak_ok = weak_wrong = 0  # a weak result on an abstention question is right
     lat: list[float] = []
     started = time.perf_counter()
     with tempfile.TemporaryDirectory(prefix="memtree-lme-") as home:
@@ -242,9 +243,11 @@ def run_longmemeval(
                 if q["question_id"].endswith("_abs"):
                     abstention += 1
                     refused_ok += res.refused
+                    weak_ok += res.weak
                 else:
                     answerable += 1
                     refused_wrong += res.refused
+                    weak_wrong += res.weak
                     ranked = [] if res.refused else res.records
                     want = set(q["answer_session_ids"])
                     for x in ks:
@@ -276,6 +279,8 @@ def run_longmemeval(
         "refusal_accuracy": rate(refused_ok, abstention),
         "refused_wrong": refused_wrong,
         "false_refusal": rate(refused_wrong, answerable),
+        "weak_ok": weak_ok,
+        "weak_wrong": weak_wrong,
         "p50_ms": statistics.median(lat) if lat else 0.0,
         "p95_ms": _pct(lat, 0.95) if lat else 0.0,
         "embedded": embedded,
@@ -309,6 +314,8 @@ def markdown(s: dict) -> str:
             f"({s['refusal_accuracy']:.1%}) |",
             f"| Wrongly refused (answerable questions) | {s['refused_wrong']}/{s['answerable']} "
             f"({s['false_refusal']:.1%}) |",
+            f"| Flagged weak (abstention questions) | {s['weak_ok']}/{s['abstention']} |",
+            f"| Flagged weak (answerable questions) | {s['weak_wrong']}/{s['answerable']} |",
             f"| Search latency p50 / p95 | {s['p50_ms']:.0f} ms / {s['p95_ms']:.0f} ms |",
             "",
             "Protocol:",

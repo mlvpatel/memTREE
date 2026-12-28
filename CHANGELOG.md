@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **P1** With the cross-encoder on, each of the best 12 records takes its probability of answering the query (0 to 1) as its score, and any further ones keep their fused score; and a result whose best match scores under 0.1 is marked weak: `memory_search` and `memtree search` say so in a first line, and still return the matches. `MEMTREE_REFUSE_WEAK=1` refuses such a result instead. Only the best 12 fused matches are reranked, in half precision on GPU and Apple Silicon. `scripts/bench.py` counts weak results on both kinds of LongMemEval question.
 - **P2** `scripts/bench.py --cache FILE` keeps the LongMemEval history vectors in FILE, keyed by model and text, so a rerun only searches. The question is still embedded inside the timed search.
 - **P0** Only this machine counts as local (decision 25): a LAN address needs `MEMTREE_ALLOW_HOSTS` like any other host, plain http goes only to an allowlisted private IP, proxy variables no longer reroute a call, and loading a model never contacts Hugging Face. Run `memtree models pull` once to download the configured models; an Ollama on another machine reached by name needs its IP or https.
 - **P0** The redactor masks 36 more secret formats (decision 26): vendor tokens, webhooks, `*_KEY=` and `DB_PASS=` lines, quoted passphrases, command-line and header credentials, cookie values, and unlabelled keys that read as random. `token=4096` and `sk-learn-…` are no longer masked. `memtree scan --project X` lists stored memories the new rules would mask, so they can be purged.

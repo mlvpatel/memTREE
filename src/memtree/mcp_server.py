@@ -18,6 +18,7 @@ from .factory import make_embedder, make_llm, make_reranker
 from .project import host_project
 from .redact import scrub_fact
 from .reflect import describe, describe_grounds
+from .retrieve import weak_note
 from .serialize import format_compact, format_core, json_text
 from .store import Store
 
@@ -342,11 +343,19 @@ def _call(name: str, args: dict) -> dict:
             )
             if res.refused:
                 return _text("(no memory) " + (res.reason or ""))
+            note = weak_note(res)  # inside the render, so _fit counts it
             if args.get("compact"):
-                return _text(_fit(res.records, _compact, "matches", "memory_get reads one"))
+                return _text(
+                    _fit(
+                        res.records,
+                        lambda rs: note + _compact(rs),
+                        "matches",
+                        "memory_get reads one",
+                    )
+                )
             hint = "compact=true lists them one line each; memory_get reads one"
             return _text(
-                _fit(res.records, lambda rs: UNTRUSTED + mt.serialize(rs), "matches", hint)
+                _fit(res.records, lambda rs: note + UNTRUSTED + mt.serialize(rs), "matches", hint)
             )
         if name == "memory_get":
             r = mt.get(args.get("id", ""))

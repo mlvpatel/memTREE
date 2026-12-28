@@ -16,6 +16,7 @@ from typing import Optional
 from .capture import EVENTS, settings_block
 from .capture import run as capture_run
 from .core import MemTree
+from .retrieve import weak_note
 from .errors import MemTreeError
 from .project import project_db_path, validate_project
 from .schema import clock
@@ -257,8 +258,9 @@ def main(argv: Optional[list[str]] = None) -> int:
             if res.refused:
                 print("(no memory) " + (res.reason or ""))
             elif args.toon:
-                print(mt.serialize(res.records))
+                print(weak_note(res) + mt.serialize(res.records))
             else:
+                print(weak_note(res), end="")
                 for r in res.records:
                     src = r.source or ""
                     print(f"[{r.score:.3f}] {r.text}")
