@@ -122,3 +122,37 @@ def test_main_prints_and_writes_the_table_with_its_protocol(bench, data, tmp_pat
 def test_with_no_flag_the_small_bench_still_runs(bench, capsys):
     bench.main([])
     assert "recall@3" in capsys.readouterr().out
+
+
+def test_a_cache_file_keeps_turn_vectors_between_runs(bench, data, tmp_path):
+    cache = tmp_path / "vectors.db"
+    assert bench.run_longmemeval(data, k=10, cache=cache)["embedded"] == 3
+    again = bench.run_longmemeval(data, k=10, cache=cache)
+    assert again["embedded"] == 0  # every history turn came from the file
+    assert again["session_recall"][10] == 1.0
+
+
+def test_the_cache_never_keeps_a_question(bench, data, tmp_path):
+    import sqlite3
+
+    cache = tmp_path / "vectors.db"
+    bench.run_longmemeval(data, k=10, cache=cache)
+    with sqlite3.connect(cache) as con:
+        assert con.execute("SELECT COUNT(*) FROM v").fetchone()[0] == 3  # turns only
+
+
+def test_a_cached_vector_is_used_only_by_the_model_that_made_it(bench, tmp_path):
+    class Fake:
+        def __init__(self, model, value):
+            self.model, self.dim, self.value = model, 2, value
+
+        def embed(self, texts):
+            return [[self.value, 0.0] for _ in texts]
+
+    path = tmp_path / "vectors.db"
+    a = bench.CachedEmbedder(Fake("a", 1.0), path)
+    a.embed(["hello"])
+    a.close()
+    b = bench.CachedEmbedder(Fake("b", 2.0), path)
+    assert b.embed(["hello"]) == [[2.0, 0.0]]
+    b.close()
