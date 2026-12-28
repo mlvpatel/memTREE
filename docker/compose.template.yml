@@ -2,7 +2,7 @@
 # ${CONTEXT} are substituted in Python; the ${VAR:-default} entries are resolved by
 # docker compose at runtime.
 #
-# ISOLATION INVARIANT (rules/RULES.md I2): each project gets its OWN named volume
+# ISOLATION INVARIANT: each project gets its OWN named volume
 # `memtree_${PROJECT}`. Volumes are NEVER shared between projects. No ports are
 # published — memTREE is local-first and speaks MCP over stdio.
 name: memtree-${PROJECT}

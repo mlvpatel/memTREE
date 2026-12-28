@@ -1,5 +1,6 @@
 import sqlite3
 import stat
+import sys
 import threading
 import time
 from pathlib import Path
@@ -89,6 +90,7 @@ def test_context_manager_closes_the_connection():
         s.count()  # connection closed on exit
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes")
 def test_db_and_home_are_private_to_the_owner():
     """Memories are private: the store was created 0644 in a 0755 home, so any
     other user on the machine could read them (rule P5 is about secrets, but
