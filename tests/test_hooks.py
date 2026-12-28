@@ -5,9 +5,13 @@ on stdout. `uv` is replaced by a recorder, so no test starts a nested suite."""
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
+
+# The hooks are bash scripts for Claude Code on POSIX shells.
+pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="bash hooks: POSIX only")
 
 HOOKS = Path(__file__).parent.parent / "hooks"
 
