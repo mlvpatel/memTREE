@@ -1,6 +1,6 @@
 """`memtree up <project>` — render the per-project compose file and (optionally)
 build the image. Each project gets its OWN named volume `memtree_<project>`, so
-isolation is physical at the Docker layer too (rules/RULES.md I2). No ports are
+isolation is physical at the Docker layer too. No ports are
 published; the container speaks MCP over stdio via `docker compose run --rm -i`.
 """
 

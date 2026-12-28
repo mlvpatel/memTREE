@@ -3,7 +3,7 @@ Copyright 2026 Malav Patel
 
 This product includes software adapted from the following open-source projects.
 Each adapted source file carries an inline `# Adapted from ...` header identifying
-the origin and its license (see rules/RULES.md invariant C1).
+the origin and its license.
 
 1. mem0  — https://github.com/mem0ai/mem0
    License: Apache License 2.0
