@@ -328,7 +328,7 @@ def test_add_is_refused_if_the_embedder_changes_under_it(monkeypatch):
 def test_search_is_refused_if_the_embedder_changes_under_it(monkeypatch):
     with MemTree("race", embedder=_embedder("model-a", 64)) as mt:
         mt.add("first note")
-        _interrupt(monkeypatch, mt.store, "vector_candidates", _switch_race_store_to_model_b)
+        _interrupt(monkeypatch, mt.store, "vector_scores", _switch_race_store_to_model_b)
         with pytest.raises(EmbedderIdentityMismatchError):
             mt.search("first note")
 

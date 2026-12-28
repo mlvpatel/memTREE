@@ -1,6 +1,7 @@
 """SQLite schema (idempotent). Vectors as float32 BLOB; FTS5 for lexical.
 
-v0.1 does exact cosine in pure Python over those BLOBs. The optional `vec`
+Search does exact cosine over those BLOBs: one numpy matrix product when numpy is
+installed (any real model backend brings it), else pure Python. The optional `vec`
 extra (sqlite-vec ANN / vec0 virtual table) is declared but not wired — do not
 advertise it as the running store.
 """
