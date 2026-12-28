@@ -5,14 +5,23 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
-  test:
-    runs-on: ubuntu-latest
+  pytest:
+    name: pytest (${{ matrix.os }}, py${{ matrix.python }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        python: ["3.12", "3.13", "3.14"]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v4
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python }}
       - name: Install (core + dev)
         run: uv sync --group dev
       - name: Ruff
@@ -22,6 +31,7 @@ jobs:
       - name: Pytest (offline)
         run: uv run pytest
       - name: No telemetry SDKs in src/
+        shell: bash
         run: |
           # Core must not import analytics/telemetry SDKs. Optional extras (torch /
           # NVIDIA / FlagEmbedding) are not P3-clean and are not installed in this job.
@@ -30,3 +40,32 @@ jobs:
             exit 1
           fi
           echo "no telemetry SDK imports in src/"
+
+  licences:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v4
+        with:
+          python-version: "3.12"
+      - name: Install (core only)
+        run: uv sync --no-dev
+      - name: Permissive licences only in the core
+        # The extras (torch, NVIDIA) are not permissive-only and are not checked here.
+        env:
+          ALLOW: "MIT License;MIT;BSD License;BSD-2-Clause;BSD-3-Clause;Apache Software License;Apache-2.0;Python Software Foundation License;PSF-2.0;ISC License (ISCL);ISC"
+        run: uvx pip-licenses --python .venv/bin/python --ignore-packages memtree --allow-only "$ALLOW"
+
+  # The ruleset "protect main" requires a check named `test`: it passes only when
+  # every matrix cell and the licence check pass.
+  test:
+    if: always()
+    needs: [pytest, licences]
+    runs-on: ubuntu-latest
+    steps:
+      - name: All checks passed
+        env:
+          RESULTS: ${{ needs.pytest.result }} ${{ needs.licences.result }}
+        run: |
+          echo "pytest, licences: $RESULTS"
+          [ "$RESULTS" = "success success" ]
