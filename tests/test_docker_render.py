@@ -11,7 +11,7 @@ def test_render_substitutes_and_isolates():
     text = docker_up.render_compose("alpha")
     assert "memtree_alpha" in text  # per-project volume name
     assert "${PROJECT}" not in text  # structural placeholder resolved in Python
-    assert "context: /" in text  # CONTEXT resolved to an absolute path
+    assert f"context: {docker_up._REPO_ROOT}" in text  # CONTEXT: the absolute repo path
     assert "ports:" not in text  # local-first: no published ports
     assert "${MEMTREE_PROFILE:-accuracy-max}" in text  # runtime var left for compose
 
