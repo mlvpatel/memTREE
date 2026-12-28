@@ -18,6 +18,7 @@ class Profile:
     embedder: str  # "bge-m3" | "bge-small" | "nomic" | "stub"
     rerank: bool
     grounding_threshold: float  # min fused score to answer; below => refuse
+    refuse_weak: bool = False  # MEMTREE_REFUSE_WEAK: refuse a weak best match too
 
 
 def get_profile() -> Profile:
@@ -29,8 +30,9 @@ def get_profile() -> Profile:
     # Override per project with `search(..., threshold=...)` or MEMTREE_THRESHOLD.
     thr_env = os.environ.get("MEMTREE_THRESHOLD")
     thr = float(thr_env) if thr_env else None  # 0 is a threshold, not "unset"
+    weak = os.environ.get("MEMTREE_REFUSE_WEAK", "").lower() in ("1", "true", "yes", "on")
     if name == "lean":
         lean = 0.12 if thr is None else thr
-        return Profile("lean", embed or "bge-small", rerank=False, grounding_threshold=lean)
+        return Profile("lean", embed or "bge-small", False, lean, refuse_weak=weak)
     accurate = 0.30 if thr is None else thr
-    return Profile("accuracy-max", embed or "bge-m3", rerank=True, grounding_threshold=accurate)
+    return Profile("accuracy-max", embed or "bge-m3", True, accurate, refuse_weak=weak)

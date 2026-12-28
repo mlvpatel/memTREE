@@ -137,8 +137,8 @@ flowchart LR
 
     fuse --> gate{"valid at T?<br/>and<br/>≥ grounding threshold?"}
     gate -- no --> refuse[/"(no memory)<br/>refuse — never generate"/]
-    gate -- yes --> rr["cross-encoder<br/>rerank"]
-    rr --> out(["verbatim records<br/>+ citations → TOON"])
+    gate -- yes --> rr["cross-encoder<br/>rerank the best 12"]
+    rr --> out(["verbatim records<br/>+ citations → TOON<br/>weak if best < 0.1"])
 
     classDef stop fill:#7f1d1d,stroke:#ef4444,color:#fee2e2;
     class refuse stop
@@ -220,7 +220,7 @@ Each project is a standalone `.db` with these tables + an FTS5 index. One `(mode
 | Language / tooling | **Python 3.12+**, [`uv`](https://github.com/astral-sh/uv) | fast, reproducible; **zero runtime deps** in the core |
 | Store | **SQLite + FTS5** | one file per project = physical isolation + trivial backup; v0.1 exact cosine in pure Python. sqlite-vec ANN is **not in v0.1** |
 | Embeddings | **BAAI/bge-m3** (FlagEmbedding) · bge-small (fastembed) · nomic (Ollama) · offline stub | profile-driven; missing backend falls back to the stub with a warning |
-| Reranking | **bge-reranker-v2-m3** cross-encoder | precision on the shortlist; degrades gracefully if unavailable |
+| Reranking | **bge-reranker-v2-m3** cross-encoder, fp16 on GPU and Apple Silicon | precision on the best 12; each of them takes its probability as its score (any further results keep their fused score), and a best match under 0.1 marks the result `weak`. Degrades gracefully if unavailable |
 | Knowledge graph | bi-temporal edges over SQLite | supersede, as-of, timeline |
 | Serialization | **TOON** for uniform rows, else minified JSON | token-cheap prompt payloads with citations |
 | Interfaces | **MCP** (stdio JSON-RPC) + **CLI** (argparse) | any LLM/IDE, plus the terminal |
@@ -256,6 +256,7 @@ See **[SETUP.md](SETUP.md)** for wiring memTREE into Claude Desktop, Codex, Curs
 | `MEMTREE_RERANK` | *(profile)* | `off`/`0`/`none` disables; `stub` forces the offline stub |
 | `MEMTREE_STRICT_EMBED` | *(unset)* | `1` = hard-fail if the requested embedder is missing (air-gap default). Unset = fall back to stub + warning |
 | `MEMTREE_THRESHOLD` | `0.30` (accuracy-max) | grounding cutoff — raise to refuse more, lower to answer more |
+| `MEMTREE_REFUSE_WEAK` | unset | `1` also refuses a weak result: the reranker gives the best match under 0.1 |
 | `MEMTREE_ALLOW_HOSTS` | *(none)* | comma/whitespace list of hosts other than this machine, the LAN included, that embed/LLM calls may reach (fail-closed without it); plain http only to a private IP |
 | `MEMTREE_PROJECTS` | *(unset)* | comma-separated project allowlist. **If set**, unknown `project` is rejected. Unset = single trusted operator (stdio MCP can open any valid project under `MEMTREE_HOME`) |
 | `MEMTREE_LLM_ENDPOINT` | *(unset)* | alias for the LLM base URL (hooks + Python) |

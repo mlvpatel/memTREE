@@ -1,11 +1,13 @@
 """Cross-encoder reranker (accuracy-max) = bge-reranker-v2-m3 via FlagEmbedding
 (optional extra `flag`). StubReranker (offline token-overlap proxy) runs only when
-MEMTREE_RERANK=stub asks for it. Signature: (query, records) -> reordered records."""
+MEMTREE_RERANK=stub asks for it. Signature: (query, records) -> reordered records.
+A reranker with `calibrated = True` sets each record's score to a probability."""
 
 from __future__ import annotations
 
 import re
 import sys
+from dataclasses import replace
 from typing import List, Optional
 
 from .embed import PULL_HINT, prepare_local_hf
@@ -32,29 +34,25 @@ class StubReranker:
 
 class FlagReranker:  # pragma: no cover - heavy/optional
     name = "bge-reranker-v2-m3"
+    calibrated = True  # the score is the cross-encoder's sigmoid, in [0, 1]
 
     def __init__(self) -> None:
         prepare_local_hf("BAAI/bge-reranker-v2-m3")
-        import torch
         from FlagEmbedding import FlagReranker as _FR
 
-        # fp16 only on CUDA; CPU/MPS runs full precision.
-        self._m = _FR("BAAI/bge-reranker-v2-m3", use_fp16=torch.cuda.is_available())
+        # Half precision on CUDA and MPS (scores within about 1e-3 of full precision,
+        # about twice as fast on Apple Silicon); FlagEmbedding keeps CPU at full precision.
+        self._m = _FR("BAAI/bge-reranker-v2-m3", use_fp16=True)
 
     def __call__(self, query: str, records: List[Record]) -> List[Record]:
         if not records:
             return records
-        try:
-            scores = self._m.compute_score([[query, r.text] for r in records])
-        except Exception as e:  # noqa: BLE001
-            # A reranker failure must never break retrieval — degrade to the fused
-            # order (records already arrive ranked) rather than crashing the search.
-            print(f"memTREE: reranker unavailable ({e}); using fused order.", file=sys.stderr)
-            return records
+        # A failure raises: `search` keeps the fused order and never reads it as a score.
+        scores = self._m.compute_score([[query, r.text] for r in records], normalize=True)
         if not isinstance(scores, list):
             scores = [scores]
-        ranked = sorted(zip(records, scores), key=lambda x: (x[1], x[0].id), reverse=True)
-        return [r for r, _ in ranked]
+        scored = [replace(r, score=float(s)) for r, s in zip(records, scores)]
+        return sorted(scored, key=lambda r: (r.score, r.id), reverse=True)
 
 
 def get_reranker() -> Optional[FlagReranker]:

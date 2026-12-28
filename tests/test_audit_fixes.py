@@ -231,7 +231,7 @@ def test_flag_reranker_tie_breaks_by_id():
     fr = FlagReranker.__new__(FlagReranker)
 
     class Fake:
-        def compute_score(self, pairs):  # noqa: ARG002
+        def compute_score(self, pairs, normalize=False):  # noqa: ARG002
             return [0.5] * len(pairs)
 
     fr._m = Fake()

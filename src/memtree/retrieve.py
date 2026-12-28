@@ -1,6 +1,8 @@
 """Zero-LLM hybrid retrieval: over-fetch (vector + FTS5) -> fuse (semantic +
 lexical + KG boost) -> grounding threshold/refusal -> optional cross-encoder
-rerank -> verbatim records with scores.
+rerank of the best RERANK_MAX -> verbatim records with scores. A calibrated
+reranker's probability becomes the score, and a best match below WEAK_SCORE
+marks the result `weak` (refused only when MEMTREE_REFUSE_WEAK is set).
 
 The memory layer NEVER generates and NEVER imports the LLM gateway (anti-hallucination
 by construction).
@@ -8,6 +10,7 @@ by construction).
 
 from __future__ import annotations
 
+import sys
 from dataclasses import dataclass, replace
 from typing import Callable, Optional
 
@@ -26,12 +29,17 @@ Reranker = Callable[[str, list[Record]], list[Record]]
 # kg boost: (query) -> {memory_id: boost in [0,1]}
 KGBoost = Callable[[str], dict]
 
+RERANK_MAX = 12  # cross-encoder pairs per search: each one costs a model pass
+# A calibrated reranker's probability under this: the best match likely does not answer.
+WEAK_SCORE = 0.1
+
 
 @dataclass(frozen=True)
 class RetrievalResult:
     records: list[Record]
     refused: bool
     reason: Optional[str] = None
+    weak: bool = False  # the best match scored under WEAK_SCORE on a calibrated reranker
 
 
 def search(
@@ -86,12 +94,33 @@ def search(
     if not cand:
         return RetrievalResult([], refused=True, reason="no memory above grounding threshold")
 
-    # rerank the full over-fetched pool (better precision), then truncate to k
-    top = cand if reranker else cand[:k]
-    ordered = [replace(recs[i], score=sc) for i, sc in top]
-    if reranker and ordered:
-        ordered = reranker(query, ordered)
-    return RetrievalResult(ordered[:k], refused=False)
+    ordered = [replace(recs[i], score=sc) for i, sc in cand[: RERANK_MAX if reranker else k]]
+    scored = False  # the scores are a calibrated reranker's probabilities
+    if reranker:
+        try:
+            head = reranker(query, ordered)
+            scored = getattr(reranker, "calibrated", False)
+        except Exception as e:  # noqa: BLE001 — a reranker failure must never break a search
+            print(f"memTREE: reranker unavailable ({e}); using fused order.", file=sys.stderr)
+            head = ordered
+        # Past the window the rest keep their fused order and score.
+        ordered = head + [replace(recs[i], score=sc) for i, sc in cand[RERANK_MAX:k]]
+    ordered = ordered[:k]
+    weak = scored and bool(ordered) and ordered[0].score < WEAK_SCORE
+    if weak and get_profile().refuse_weak:
+        best = ordered[0].score
+        reason = f"best match is weak (reranker score {best:.3f} < {WEAK_SCORE})"
+        return RetrievalResult([], refused=True, reason=reason, weak=True)
+    return RetrievalResult(ordered, refused=False, weak=bool(weak))
+
+
+def weak_note(res: RetrievalResult) -> str:
+    """The line that heads a weak result, in the server's own words: the records are
+    still the closest stored, but the reranker doubts any of them answers."""
+    if not res.weak or not res.records:
+        return ""
+    best = res.records[0].score
+    return f"(weak: the best match scores {best:.3f}, under {WEAK_SCORE}; it may not answer this)\n"
 
 
 def _valid_at(r: Record, tier: Optional[str], at: float) -> bool:
