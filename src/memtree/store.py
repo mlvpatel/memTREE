@@ -13,6 +13,7 @@ and the mem0/memory/storage.py (Apache-2.0) history-table idea.
 from __future__ import annotations
 
 import hashlib
+import heapq
 import json
 import sqlite3
 import sys
@@ -29,6 +30,11 @@ from .project import project_db_path, restrict_db_files
 from .schema import apply_schema, clock, immediate, tick
 from .validate import validate_at
 
+try:  # optional: extra `np`, and the bge-m3 / bge-small backends bring it
+    import numpy as np
+except ImportError:  # pragma: no cover - the dev group installs it
+    np = None  # type: ignore[assignment]
+
 
 def _encode(vec: Optional[list[float]]) -> Optional[bytes]:
     return array("f", vec).tobytes() if vec is not None else None
@@ -43,6 +49,11 @@ def _decode(blob: Optional[bytes]) -> Optional[list[float]]:
     except ValueError:
         return None  # truncated / corrupt BLOB — skip the row
     return list(a)
+
+
+def _sized(blob: object, size: int) -> bool:
+    """A float32 vector blob of exactly `size` bytes; text or a short blob is corrupt."""
+    return isinstance(blob, bytes) and len(blob) == size
 
 
 def cosine(a: list[float], b: list[float]) -> float:
@@ -613,20 +624,37 @@ class Store:
         tier: Optional[str] = None,
         at: Optional[float] = None,
     ) -> list[tuple[str, float]]:
+        scores = self.vector_scores(query_vec, tier=tier, at=at)
+        return heapq.nlargest(k, scores.items(), key=lambda x: x[1])  # stable on ties
+
+    def vector_scores(
+        self,
+        query_vec: list[float],
+        *,
+        tier: Optional[str] = None,
+        at: Optional[float] = None,
+    ) -> dict[str, float]:
+        """Cosine of the query with every memory valid at `at`, in row order. A corrupt
+        blob or one of another size is skipped, never aborting the scan (dim-lie)."""
         clause, params = self._valid_clause(at)
-        sql = f"SELECT id, embedding FROM memories WHERE {clause}"
+        sql = f"SELECT id, embedding FROM memories WHERE {clause} AND embedding IS NOT NULL"
         if tier:
             sql += " AND tier=?"
             params = params + [tier]
-        want_dim = len(query_vec)
-        scored: list[tuple[str, float]] = []
-        for row in self.con.execute(sql, params):
-            v = _decode(row["embedding"])
-            if v is None or len(v) != want_dim:
-                continue  # corrupt blob or dim-lie: skip, don't abort the scan
-            scored.append((row["id"], cosine(query_vec, v)))
-        scored.sort(key=lambda x: x[1], reverse=True)
-        return scored[:k]
+        size = 4 * len(query_vec)  # float32 bytes
+        rows = [(r[0], r[1]) for r in self.con.execute(sql, params) if _sized(r[1], size)]
+        if not rows:
+            return {}
+        if np is None:
+            return {mid: cosine(query_vec, _decode(blob) or []) for mid, blob in rows}
+        m = np.frombuffer(b"".join(b for _, b in rows), dtype=np.float32).reshape(len(rows), -1)
+        q = np.asarray(query_vec, dtype=np.float32)
+        # float32 like the blobs; a vector no embedder makes (inf, NaN, ~1e20 parts) scores
+        # 0 here without a warning, where pure Python may give NaN. No interface takes one.
+        with np.errstate(all="ignore"):
+            norms = np.linalg.norm(m, axis=1) * np.linalg.norm(q)
+            sims = np.where(norms > 0, (m @ q) / norms, 0.0)  # cosine of unit vectors
+        return dict(zip((mid for mid, _ in rows), sims.tolist()))
 
     def fts_candidates(
         self,

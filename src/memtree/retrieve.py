@@ -10,6 +10,7 @@ by construction).
 
 from __future__ import annotations
 
+import heapq
 import sys
 from dataclasses import dataclass, replace
 from typing import Callable, Optional
@@ -67,7 +68,9 @@ def search(
     of = max(k * over_fetch, k)
     qvec = embedder.embed([query])[0]
 
-    semantic = {i: max(0.0, s) for i, s in store.vector_candidates(qvec, of, tier=tier, at=at)}
+    cosines = store.vector_scores(qvec, tier=tier, at=at)
+    shortlist = heapq.nlargest(of, cosines.items(), key=lambda x: x[1])
+    semantic = {i: max(0.0, s) for i, s in shortlist}
     # After embedding (Ollama only knows its dim then) and after reading the vectors
     # (so a re-embed by another process cannot slip in between check and read).
     store.check_identity(embedder.model, embedder.dim)
@@ -76,6 +79,9 @@ def search(
         i: normalize_bm25(s, mid, steep)
         for i, s in store.fts_candidates(query, of, tier=tier, at=at)
     }
+    for i in bm25:  # a lexical hit outside the vector shortlist still has its cosine
+        if i not in semantic:
+            semantic[i] = max(0.0, cosines.get(i, 0.0))
     boosts = kg_boost(query) if kg_boost else {}
 
     fused = fuse(semantic, bm25, boosts, top_k=of)

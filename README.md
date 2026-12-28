@@ -218,7 +218,7 @@ Each project is a standalone `.db` with these tables + an FTS5 index. One `(mode
 | Layer | Choice | Why |
 |---|---|---|
 | Language / tooling | **Python 3.12+**, [`uv`](https://github.com/astral-sh/uv) | fast, reproducible; **zero runtime deps** in the core |
-| Store | **SQLite + FTS5** | one file per project = physical isolation + trivial backup; v0.1 exact cosine in pure Python. sqlite-vec ANN is **not in v0.1** |
+| Store | **SQLite + FTS5** | one file per project = physical isolation + trivial backup; exact cosine, one numpy matrix product when numpy is installed (pure Python otherwise). sqlite-vec ANN is **not in v0.1** |
 | Embeddings | **BAAI/bge-m3** (FlagEmbedding) · bge-small (fastembed) · nomic (Ollama) · offline stub | profile-driven; missing backend falls back to the stub with a warning |
 | Reranking | **bge-reranker-v2-m3** cross-encoder, fp16 on GPU and Apple Silicon | precision on the best 12; each of them takes its probability as its score (any further results keep their fused score), and a best match under 0.1 marks the result `weak`. Degrades gracefully if unavailable |
 | Knowledge graph | bi-temporal edges over SQLite | supersede, as-of, timeline |
