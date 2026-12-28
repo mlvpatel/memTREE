@@ -10,7 +10,8 @@ are weak by design — for representative numbers run with a real local embedder
     MEMTREE_EMBED=nomic  uv run python scripts/bench.py     # Ollama
     MEMTREE_EMBED=bge-m3 uv run python scripts/bench.py     # needs `uv sync --extra flag`
     uv run python scripts/bench.py --longmemeval data/longmemeval_s_cleaned.json \\
-        --out data/longmemeval-results.md
+        --out data/longmemeval-results.md --cache data/vectors.db
+`--cache` keeps the history vectors between runs, so a rerun only searches.
 """
 
 from __future__ import annotations
@@ -139,20 +140,27 @@ def turn_memories(q: dict) -> list[Turn]:
 
 
 class CachedEmbedder:
-    """The configured embedder, its vectors kept by text so a session shared between
-    histories is embedded once. In a SQLite file, not RAM: _S holds many turns."""
+    """The configured embedder, its vectors kept by model and text so a session shared
+    between histories is embedded once. In a SQLite file, not RAM: _S holds many turns.
+    With `--cache` the file outlives the run. While `storing` is off (the search) a
+    vector is computed but never kept, so a question is always embedded for real."""
 
     def __init__(self, inner, path: Path):
         self.inner = inner
         self.con = sqlite3.connect(path)
         self.con.execute("CREATE TABLE IF NOT EXISTS v(h TEXT PRIMARY KEY, vec BLOB)")
         self.computed = 0
+        self.storing = True
 
     def __getattr__(self, name: str):  # model, dim, fallback_for: the embedder's own
         return getattr(self.inner, name)
 
+    def _key(self, text: str) -> str:
+        keyed = f"{self.inner.model}\n{text}".encode("utf-8", "surrogatepass")
+        return hashlib.sha256(keyed).hexdigest()
+
     def embed(self, texts: list[str]) -> list[list[float]]:
-        keys = [hashlib.sha256(t.encode("utf-8", "surrogatepass")).hexdigest() for t in texts]
+        keys = [self._key(t) for t in texts]
         have: dict[str, bytes] = {}
         for h in set(keys):
             row = self.con.execute("SELECT vec FROM v WHERE h=?", (h,)).fetchone()
@@ -164,8 +172,10 @@ class CachedEmbedder:
             vecs = self.inner.embed([t for _, t in chunk])
             for (h, _), vec in zip(chunk, vecs, strict=True):
                 have[h] = array("f", vec).tobytes()
-                self.con.execute("INSERT OR REPLACE INTO v VALUES(?,?)", (h, have[h]))
-            self.computed += len(chunk)
+                if self.storing:
+                    self.con.execute("INSERT OR REPLACE INTO v VALUES(?,?)", (h, have[h]))
+            if self.storing:
+                self.computed += len(chunk)
         self.con.commit()
         out = []
         for h in keys:
@@ -194,9 +204,12 @@ def _sha256(path: Path) -> str:
     return h.hexdigest()
 
 
-def run_longmemeval(path, *, k: int = 10, limit: Optional[int] = None) -> dict:
+def run_longmemeval(
+    path, *, k: int = 10, limit: Optional[int] = None, cache: Optional[Path] = None
+) -> dict:
     """One fresh store per question in a temporary home (never ~/.memtree): add its
-    history turn by turn, dated, then search the question once as of its date."""
+    history turn by turn, dated, then search the question once as of its date.
+    `cache` keeps the history vectors in that file between runs."""
     if k < 1:
         raise SystemExit("k must be at least 1")
     path = Path(path)
@@ -211,7 +224,7 @@ def run_longmemeval(path, *, k: int = 10, limit: Optional[int] = None) -> dict:
     started = time.perf_counter()
     with tempfile.TemporaryDirectory(prefix="memtree-lme-") as home:
         os.environ["MEMTREE_HOME"] = home
-        emb = CachedEmbedder(make_embedder(), Path(home) / "vectors.db")
+        emb = CachedEmbedder(make_embedder(), Path(cache or Path(home) / "vectors.db"))
         reranker = make_reranker()
         try:
             for n, q in enumerate(questions):
@@ -221,9 +234,11 @@ def run_longmemeval(path, *, k: int = 10, limit: Optional[int] = None) -> dict:
                 embedded += emb.computed - before
                 with MemTree(f"lme-{n}", embedder=emb, reranker=reranker) as mt:
                     evidence = {mid for t in turns for mid in _add(mt, t) if t.has_answer}
+                    emb.storing = False  # the question is embedded inside the timing
                     t0 = time.perf_counter()
                     res = mt.search(q["question"], k=k, at=parse_date(q["question_date"]))
                     lat.append((time.perf_counter() - t0) * 1000)
+                    emb.storing = True
                 if q["question_id"].endswith("_abs"):
                     abstention += 1
                     refused_ok += res.refused
@@ -314,11 +329,16 @@ def main(argv: Optional[list[str]] = None) -> None:
     ap.add_argument("--k", type=int, default=10, help="results per search (default 10)")
     ap.add_argument("--limit", type=int, help="only the first N questions (a quick check)")
     ap.add_argument("--out", metavar="FILE", help="also write the table here")
+    ap.add_argument(
+        "--cache", metavar="FILE", help="keep history vectors here between runs (by model)"
+    )
     args = ap.parse_args(argv)
     if not args.longmemeval:
         toy()
         return
-    table = markdown(run_longmemeval(args.longmemeval, k=args.k, limit=args.limit))
+    table = markdown(
+        run_longmemeval(args.longmemeval, k=args.k, limit=args.limit, cache=args.cache)
+    )
     print(table)
     if args.out:
         Path(args.out).write_text(table + "\n")
