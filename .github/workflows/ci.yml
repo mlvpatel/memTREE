@@ -1,0 +1,32 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v4
+        with:
+          python-version: "3.12"
+      - name: Install (core + dev)
+        run: uv sync --group dev
+      - name: Ruff
+        run: uv run ruff check src tests
+      - name: Mypy
+        run: uv run mypy src
+      - name: Pytest (offline)
+        run: uv run pytest
+      - name: No telemetry SDKs in src/
+        run: |
+          # Core must not import analytics/telemetry SDKs. Optional extras (torch /
+          # NVIDIA / FlagEmbedding) are not P3-clean and are not installed in this job.
+          if grep -RInE '^\s*(import|from) (sentry|sentry_sdk|opentelemetry|posthog|mixpanel|segment|datadog)' src; then
+            echo "telemetry SDK import found in src/"
+            exit 1
+          fi
+          echo "no telemetry SDK imports in src/"

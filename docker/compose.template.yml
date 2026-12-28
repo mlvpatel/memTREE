@@ -1,0 +1,31 @@
+# Rendered per project by `memtree up <project>` (docker_up.py) — ${PROJECT} and
+# ${CONTEXT} are substituted in Python; the ${VAR:-default} entries are resolved by
+# docker compose at runtime.
+#
+# ISOLATION INVARIANT (rules/RULES.md I2): each project gets its OWN named volume
+# `memtree_${PROJECT}`. Volumes are NEVER shared between projects. No ports are
+# published — memTREE is local-first and speaks MCP over stdio.
+name: memtree-${PROJECT}
+
+services:
+  memtree:
+    build:
+      context: ${CONTEXT}
+      dockerfile: docker/Dockerfile
+      args:
+        EXTRAS: "${MEMTREE_EXTRAS:-}"
+    image: memtree:${MEMTREE_TAG:-latest}
+    stdin_open: true          # MCP client attaches stdin: `docker compose run --rm -i memtree`
+    tty: false
+    environment:
+      MEMTREE_HOME: /data
+      MEMTREE_PROFILE: "${MEMTREE_PROFILE:-accuracy-max}"
+      MEMTREE_EMBED: "${MEMTREE_EMBED:-}"
+      MEMTREE_LLM: "${MEMTREE_LLM:-}"
+      MEMTREE_ALLOW_HOSTS: "${MEMTREE_ALLOW_HOSTS:-}"
+    volumes:
+      - data:/data
+
+volumes:
+  data:
+    name: memtree_${PROJECT}   # one physical volume per project — do not share
