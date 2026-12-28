@@ -2,6 +2,7 @@ import io
 import json
 import os
 import re
+import sys
 
 import pytest
 
@@ -9,6 +10,9 @@ from memtree.core import MemTree
 from memtree.errors import ProjectNameError
 from memtree.mcp_server import UNTRUSTED, handle, serve
 from memtree.project import host_project
+
+# Windows refuses to rename a folder a process is working in.
+_RENAMES_CWD = pytest.mark.skipif(sys.platform == "win32", reason="cannot rename the cwd")
 
 
 def _call(name: str, args: dict, i: int = 1) -> dict:
@@ -75,6 +79,7 @@ def test_model_cannot_open_another_project(monkeypatch):
     assert "bound_here" in r["result"]["content"][0]["text"]
 
 
+@_RENAMES_CWD
 def test_server_stays_on_the_store_it_started_with(monkeypatch, tmp_path, capsys):
     """Renaming or moving the project folder mid-session must not switch the
     running server to another, empty store."""
@@ -95,6 +100,7 @@ def test_server_stays_on_the_store_it_started_with(monkeypatch, tmp_path, capsys
     assert first == second
 
 
+@_RENAMES_CWD
 def test_server_is_pinned_once_a_refused_folder_is_settled(monkeypatch, tmp_path, capsys):
     """Startup can fail to bind (an older store is in the way). When the user
     settles it while the server runs, the server must stay on that store too."""

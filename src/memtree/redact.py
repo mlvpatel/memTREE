@@ -1,5 +1,5 @@
 """Secret redaction — scrub credentials before they are persisted OR sent to any
-LLM (rules/RULES.md P5). Secrets are enforced; PII is not redacted by design —
+LLM. Secrets are enforced; PII is not redacted by design —
 emails and names stay, because they are legitimate memory content.
 """
 

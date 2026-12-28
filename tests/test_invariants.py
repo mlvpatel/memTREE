@@ -1,5 +1,5 @@
-"""Mechanical enforcement of the memTREE invariants (rules/RULES.md). Each test
-maps to a rule id in that table; a rule without a green test here is just a wish."""
+"""Mechanical enforcement of the memTREE invariants. Each test maps to one rule id;
+a rule without a green test here is just a wish."""
 
 import re
 import socket

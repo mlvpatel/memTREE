@@ -1,0 +1,23 @@
+name: PR title
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+
+permissions: {}
+
+jobs:
+  title:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Conventional commit title
+        env:
+          TITLE: ${{ github.event.pull_request.title }}  # never interpolated into the script
+        run: |
+          types='feat|fix|refactor|docs|test|chore|perf|ci|build|style|revert'
+          if [[ "$TITLE" =~ ^($types)(\([a-z0-9._/-]+\))?!?:\ [^[:space:]] ]]; then
+            echo "ok: $TITLE"
+          else
+            echo "::error::PR title must read '<type>(<scope>): <summary>', type one of $types"
+            exit 1
+          fi

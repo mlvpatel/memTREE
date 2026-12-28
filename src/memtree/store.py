@@ -4,7 +4,7 @@ Invariants enforced here:
 - one <project>.db per project (physical isolation)
 - parameterized SQL only
 - NO DELETE in write paths — `forget` sets invalid_at (supersede, don't overwrite);
-  the sole exception is the audited `purge` admin path (rules/RULES.md T2)
+  the sole exception is the audited `purge` admin path
 - one (model, dim) per DB (embedder-identity guard)
 Adapts the mempalace/backends/base.py (MIT) collection contract + check_embedder_identity,
 and the mem0/memory/storage.py (Apache-2.0) history-table idea.

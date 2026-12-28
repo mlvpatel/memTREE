@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Stop: CLAUDE.md "Done" gate. When src/ or tests/ changed, a turn may not end
+# Stop: the "Done" gate. When src/ or tests/ changed, a turn may not end
 # with ruff, mypy or pytest red (~4s). Exit 2 hands the failures back to Claude.
 # stop_hook_active = Claude is already retrying for this gate: let go, no loops.
 # Only looks at uncommitted changes: code committed during the turn is CI's job.
@@ -10,7 +10,7 @@ git diff --quiet HEAD -- src tests && [ -z "$(git ls-files -o --exclude-standard
 run() { uv run --frozen --offline "$@"; } # never reach PyPI or rewrite uv.lock from a hook
 out="$( { run ruff check src tests && run mypy src && run pytest -q; } 2>&1 )" && exit 0
 {
-  echo 'memTREE done gate: checks failed (CLAUDE.md "Done" = ruff + mypy + pytest pass).'
+  echo 'memTREE done gate: checks failed ("Done" = ruff + mypy + pytest pass).'
   printf '%s\n' "$out" | tail -40
 } >&2
 exit 2
