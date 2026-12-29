@@ -9,13 +9,15 @@ import json
 import os
 import shlex
 import shutil
+import sqlite3
 import sys
+import time
 from pathlib import Path
 from typing import Optional
 
 from .core import _source
 from .errors import MemTreeError
-from .project import host_project, project_db_path, validate_project
+from .project import dropped_log, host_project, project_db_path, validate_project
 from .redact import redact
 from .schema import immediate
 from .serialize import format_core
@@ -30,6 +32,7 @@ def run(event: str, raw: str) -> str:
     """Handle one hook event; return what goes to stdout (Claude Code adds it to the
     session). Never raises: a capture must never fail the turn, so a refusal or an
     error is reported on stderr instead."""
+    project = None
     try:
         data = json.loads(raw)
         if not isinstance(data, dict):
@@ -47,9 +50,38 @@ def run(event: str, raw: str) -> str:
             return ""
         with Store(project) as store:
             return _handle(store, event, data)
+    except sqlite3.OperationalError as e:
+        if project is None or event not in _TURN_EVENTS or not _busy(e):
+            print(f"memtree hook {event}: OperationalError: {e}", file=sys.stderr)
+            return ""
+        try:
+            _note_drop(project, event)
+        except OSError as oe:  # the count is best effort; the hook still never raises
+            print(f"memtree hook {event}: could not count the drop: {oe}", file=sys.stderr)
+        print(
+            f"memtree hook {event}: the store stayed busy, so this turn was dropped "
+            f"(`memtree stats --project {project}` counts drops): {e}",
+            file=sys.stderr,
+        )
+        return ""
     except Exception as e:  # noqa: BLE001 — see the docstring
         print(f"memtree hook {event}: {type(e).__name__}: {e}", file=sys.stderr)
         return ""
+
+
+_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)  # POSIX: never append through a symlink
+_TURN_EVENTS = ("UserPromptSubmit", "Stop")  # the events whose loss loses part of a turn
+
+
+def _busy(e: sqlite3.OperationalError) -> bool:
+    return e.sqlite_errorcode & 0xFF in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+
+
+def _note_drop(project: str, event: str) -> None:
+    """One line per dropped turn, appended (atomic for a line this short), never text."""
+    fd = os.open(dropped_log(project), os.O_WRONLY | os.O_APPEND | os.O_CREAT | _NOFOLLOW, 0o600)
+    with os.fdopen(fd, "a", encoding="utf-8") as f:
+        f.write(f"{time.time():.3f} {event}\n")
 
 
 def settings_block() -> dict:

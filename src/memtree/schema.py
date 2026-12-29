@@ -103,9 +103,14 @@ def immediate(con: sqlite3.Connection) -> Iterator[None]:
 
 
 def apply_schema(con: sqlite3.Connection) -> None:
+    """Create, repair or migrate the schema. Every DDL statement is IF NOT EXISTS, so on a
+    whole store it writes nothing and takes no lock; only a missing object or a version
+    step takes the write lock, and a writer busy elsewhere never stalls a plain open."""
     con.executescript(DDL)
-    with immediate(con):
-        _apply_version(con)
+    row = con.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
+    if row is None or row[0] != str(SCHEMA_VERSION):
+        with immediate(con):
+            _apply_version(con)
 
 
 def _apply_version(con: sqlite3.Connection) -> None:

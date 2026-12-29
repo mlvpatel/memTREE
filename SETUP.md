@@ -128,7 +128,9 @@ decisions/preferences as it goes — the "auto-updating memory" behavior.
 project: each turn's prompt and closing reply is stored word for word, secrets masked, in the
 same store as that folder's MCP server, and the project's pinned rules (`memtree add --tier
 core ...`, listed by `memtree core`) load at the start of every session. A hook never loads a
-model; the next search embeds what it stored.
+model; the next search embeds what it stored. If another process keeps the store busy for
+5 s, the hook drops that turn rather than hold up Claude Code, and `memtree stats --project
+<name>` counts the drops (`captures_dropped`).
 
 A hook captures only into a store that already exists, so folders you never used memtree in
 (a fresh clone, `~/Downloads`) keep nothing; the first memtree tool call in a folder, or

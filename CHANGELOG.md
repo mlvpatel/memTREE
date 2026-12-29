@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **P2** Opening a store takes no write lock unless the schema needs creating or migrating, so a search or a capture hook no longer waits on another process's write to open it. A turn a capture hook drops because the store stayed busy is counted: `memtree stats` and `memory_stats` report it as `captures_dropped`.
 - **P2** The vector scan is one numpy matrix product over unit vectors when numpy is installed (the bge-m3 and bge-small backends bring it, or the `np` extra), with pure Python as the fallback: 62 ms instead of 2.0 s over 10,000 memories of 1,024 dimensions. A lexical hit the vector shortlist left out now fuses with its own cosine, not zero.
 - **P1** With the cross-encoder on, each of the best 12 records takes its probability of answering the query (0 to 1) as its score, and any further ones keep their fused score; and a result whose best match scores under 0.1 is marked weak: `memory_search` and `memtree search` say so in a first line, and still return the matches. `MEMTREE_REFUSE_WEAK=1` refuses such a result instead. Only the best 12 fused matches are reranked, in half precision on GPU and Apple Silicon. `scripts/bench.py` counts weak results on both kinds of LongMemEval question.
 - **P2** `scripts/bench.py --cache FILE` keeps the LongMemEval history vectors in FILE, keyed by model and text, so a rerun only searches. The question is still embedded inside the timed search.

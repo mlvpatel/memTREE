@@ -241,6 +241,7 @@ class MemTree:
             "embedder_stub": runtime == "stub",
             "reranker_requested": requested_reranker(),
             "reranker": reranker,  # None: fused order
+            "captures_dropped": self.store.dropped_captures(),  # turns lost to a busy store
             "db": str(self.store.path),
         }
 

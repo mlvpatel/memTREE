@@ -26,7 +26,7 @@ from typing import Optional
 
 from .errors import DimensionMismatchError, EmbedderIdentityMismatchError, MemTreeError
 from .lexical import fts_match_query
-from .project import project_db_path, restrict_db_files
+from .project import dropped_log, project_db_path, restrict_db_files
 from .schema import apply_schema, clock, immediate, tick
 from .validate import validate_at
 
@@ -107,6 +107,7 @@ CORE_LIMIT = 4_000
 EMBED_BATCH = 32  # memories embedded per model call when filling missing vectors
 _PURGED_FACT = "edge:purged"  # stands in for a purged fact's `edge:subject:predicate`
 
+BUSY_TIMEOUT_S = 5.0  # how long a write waits for another process's write lock
 _WAL_ATTEMPTS = 50
 _WAL_RETRY_DELAY_S = 0.02  # 50 x 20ms = 1s budget, far longer than a first write
 
@@ -208,9 +209,8 @@ class Store:
     def __init__(self, project: str):
         self.project = project
         self.path: Path = project_db_path(project)
-        self.con = sqlite3.connect(str(self.path))
+        self.con = sqlite3.connect(str(self.path), timeout=BUSY_TIMEOUT_S)
         self.con.row_factory = sqlite3.Row
-        self.con.execute("PRAGMA busy_timeout=5000")
         # WAL: readers don't block the writer (concurrent CLI + MCP host on one db)
         _enable_wal(self.con)
         apply_schema(self.con)
@@ -608,6 +608,13 @@ class Store:
     def get(self, mid: str) -> Optional[Record]:
         row = self.con.execute("SELECT * FROM memories WHERE id=?", (mid,)).fetchone()
         return _to_record(row) if row else None
+
+    def dropped_captures(self) -> int:
+        """Turns a capture hook could not store because the store stayed busy."""
+        try:
+            return dropped_log(self.project).read_bytes().count(b"\n")
+        except FileNotFoundError:
+            return 0
 
     def count(self) -> int:
         return self.con.execute("SELECT COUNT(*) AS c FROM memories").fetchone()["c"]

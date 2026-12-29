@@ -128,3 +128,9 @@ def project_db_path(project: str) -> Path:
     d.mkdir(parents=True, exist_ok=True)
     _restrict(d, DIR_MODE)
     return d / f"{project}.db"
+
+
+def dropped_log(project: str) -> Path:
+    """Beside the store: one line (time, event) per turn a capture hook dropped because
+    the store stayed busy. It holds no memory text, so it survives `purge`."""
+    return project_db_path(project).with_suffix(".dropped")
