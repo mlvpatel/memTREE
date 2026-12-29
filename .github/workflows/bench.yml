@@ -1,0 +1,68 @@
+name: Nightly bench
+
+# LongMemEval_S retrieval with the real models (bge-m3 + bge-reranker-v2-m3) on a
+# CPU runner. Report only: the table goes to the job summary and an artifact. The
+# history vectors are cached between runs, so after the first night a run only
+# searches. This job downloads the models and the data; memTREE itself still makes
+# no network call (HF_HUB_OFFLINE is set for every load but `memtree models pull`).
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: "questions to run, or all"
+        default: "100"
+  pull_request:  # a 5-question smoke run when this workflow changes
+    paths: [.github/workflows/bench.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    env:
+      MEMTREE_EMBED: bge-m3
+      HF_HOME: ${{ github.workspace }}/.hf
+      LIMIT: ${{ github.event_name == 'pull_request' && '5' || inputs.limit || '100' }}
+      DATA: data/longmemeval/longmemeval_s_cleaned.json
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v4
+        with:
+          python-version: "3.12"
+      - name: Install (core + flag)
+        run: uv sync --extra flag
+      - uses: actions/cache@v4
+        with:
+          path: .hf
+          key: hf-bge-m3-reranker-v2-m3-v1
+      - name: Models
+        run: uv run memtree models pull
+      - uses: actions/cache@v4
+        with:
+          path: data/longmemeval
+          key: longmemeval-s-cleaned-d6f21ea9
+      - name: Data
+        run: |
+          test -f "$DATA" || uv run hf download xiaowu0162/longmemeval-cleaned \
+            longmemeval_s_cleaned.json --repo-type dataset --local-dir data/longmemeval
+          echo "d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442  $DATA" | sha256sum -c
+      - uses: actions/cache@v4
+        with:
+          path: data/vectors.db
+          key: lme-vectors-bge-m3-${{ github.run_id }}
+          restore-keys: lme-vectors-bge-m3-
+      - name: Bench
+        run: |
+          args=(--longmemeval "$DATA" --cache data/vectors.db --out results.md)
+          if [ "$LIMIT" != all ]; then args+=(--limit "$LIMIT"); fi
+          uv run python scripts/bench.py "${args[@]}"
+          cat results.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: longmemeval-results
+          path: results.md
